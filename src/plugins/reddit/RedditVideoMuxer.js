@@ -63,40 +63,87 @@ export class RedditVideoMuxer {
 
   /**
    * Discovers highest resolution video stream and companion audio stream.
+   * Probes only resolutions >= fallbackUrl's known resolution first (falling back
+   * to lower resolutions only if those fail) and probes primary audio tracks before
+   * lower-bitrate fallbacks to cut HEAD round-trips from 11 to 4-5 in common cases.
    * @param {string} baseUrl
    * @param {string} [fallbackUrl]
+   * @param {AbortSignal} [signal]
    * @returns {Promise<{ videoUrl: string | null, audioUrl: string | null, audioFallbacks: string[], hasAudio: boolean }>}
    */
   static async resolveStreams(baseUrl, fallbackUrl, signal = undefined) {
     const base = baseUrl.replace(/\/DASH_[^\/?#]+.*$/, '').replace(/\/?$/, '/');
-    const videoResolutions = ['DASH_1080.mp4', 'DASH_720.mp4', 'DASH_480.mp4', 'DASH_360.mp4', 'DASH_240.mp4'];
-    const audioCandidates = ['DASH_AUDIO_128.mp4', 'DASH_audio.mp4', 'DASH_AUDIO_64.mp4', 'DASH_AUDIO_32.mp4', 'CMAF_AUDIO_128.mp4', 'CMAF_AUDIO_64.mp4'];
+    const allVideoResolutions = [1080, 720, 480, 360, 240];
+    const fallbackMatch = typeof fallbackUrl === 'string'
+      ? fallbackUrl.match(/\/DASH_(\d+)\.mp4/i)
+      : null;
+    const fallbackRes = fallbackMatch ? Number(fallbackMatch[1]) : 0;
 
-    // Probe video and audio candidates in parallel instead of up to 11 sequential round-trips.
-    const [videoChecks, audioChecks] = await Promise.all([
-      Promise.all(videoResolutions.map(async (res) => {
-        const candidate = base + res;
-        return (await RedditVideoMuxer.checkUrlExists(candidate, signal)) ? candidate : null;
-      })),
-      Promise.all(audioCandidates.map(async (aud) => {
-        const candidate = base + aud;
-        return (await RedditVideoMuxer.checkUrlExists(candidate, signal)) ? candidate : null;
-      }))
+    // If fallbackUrl tells us Reddit already has e.g. DASH_720.mp4 or DASH_1080.mp4,
+    // only probe resolutions >= fallbackRes in Wave 1; probe lower ones only if Wave 1 misses.
+    const primaryVideoRes = fallbackRes > 0
+      ? allVideoResolutions.filter((r) => r >= fallbackRes)
+      : allVideoResolutions;
+    const fallbackVideoRes = fallbackRes > 0
+      ? allVideoResolutions.filter((r) => r < fallbackRes)
+      : [];
+
+    const primaryAudioCandidates = ['DASH_AUDIO_128.mp4', 'DASH_audio.mp4', 'CMAF_AUDIO_128.mp4'];
+    const secondaryAudioCandidates = ['DASH_AUDIO_64.mp4', 'DASH_AUDIO_32.mp4', 'CMAF_AUDIO_64.mp4'];
+
+    const probeAll = (names) => Promise.all(names.map(async (name) => {
+      const candidate = base + name;
+      return (await RedditVideoMuxer.checkUrlExists(candidate, signal)) ? candidate : null;
+    }));
+
+    // Wave 1: probe high-priority video resolutions and primary audio tracks in parallel.
+    const [primaryVideoChecks, primaryAudioChecks] = await Promise.all([
+      probeAll(primaryVideoRes.map((r) => `DASH_${r}.mp4`)),
+      probeAll(primaryAudioCandidates)
     ]);
     signal?.throwIfAborted();
 
-    let bestVideoUrl = videoChecks.find(Boolean) || null;
+    let bestVideoUrl = primaryVideoChecks.find(Boolean) || null;
+    const primaryAudio = primaryAudioChecks.filter(Boolean);
+    const hasNonFragmentedAudio = primaryAudio.some((u) => !/\/CMAF_/i.test(u));
+
+    // Wave 2 (only on miss or CMAF-only audio): probe remaining candidates in parallel.
+    const needVideoFallback = !bestVideoUrl && fallbackVideoRes.length > 0;
+    const needAudioFallback = primaryAudio.length === 0 || !hasNonFragmentedAudio;
+    let secondaryAudio = [];
+    if (needVideoFallback || needAudioFallback) {
+      const [fallbackVideoChecks, secondaryAudioChecks] = await Promise.all([
+        needVideoFallback ? probeAll(fallbackVideoRes.map((r) => `DASH_${r}.mp4`)) : Promise.resolve([]),
+        needAudioFallback ? probeAll(secondaryAudioCandidates) : Promise.resolve([])
+      ]);
+      signal?.throwIfAborted();
+      if (!bestVideoUrl) {
+        bestVideoUrl = fallbackVideoChecks.find(Boolean) || null;
+      }
+      secondaryAudio = secondaryAudioChecks.filter(Boolean);
+    }
+
     if (!bestVideoUrl && fallbackUrl) {
       bestVideoUrl = fallbackUrl.replace(/\?.*$/, '');
     }
 
-    const availableAudio = audioChecks.filter(Boolean);
-    const audioUrl = availableAudio[0] || null;
+    // Preserve priority order: DASH_AUDIO_128 -> DASH_audio -> DASH_AUDIO_64 -> DASH_AUDIO_32 -> CMAF_AUDIO_128 -> CMAF_AUDIO_64
+    const availableSet = new Set([...primaryAudio, ...secondaryAudio]);
+    const orderedAudio = [
+      'DASH_AUDIO_128.mp4',
+      'DASH_audio.mp4',
+      'DASH_AUDIO_64.mp4',
+      'DASH_AUDIO_32.mp4',
+      'CMAF_AUDIO_128.mp4',
+      'CMAF_AUDIO_64.mp4'
+    ].map((name) => base + name).filter((u) => availableSet.has(u));
+
+    const audioUrl = orderedAudio[0] || null;
 
     return {
       videoUrl: bestVideoUrl,
       audioUrl,
-      audioFallbacks: availableAudio.slice(1),
+      audioFallbacks: orderedAudio.slice(1),
       hasAudio: !!audioUrl
     };
   }
@@ -183,13 +230,17 @@ export class RedditVideoMuxer {
   }
 
   /**
-   * Downloads video and audio streams and muxes them into a single MP4 Blob.
+   * Downloads video and audio streams in parallel and muxes them into a single MP4 Blob.
+   * Reuses the already-downloaded video buffer across `options.audioFallbacks` if the
+   * primary audio stream is fragmented/multi-mdat.
    * @param {string} videoUrl
    * @param {string | null} audioUrl
    * @param {Function} [onProgress]
+   * @param {AbortSignal} [signal]
+   * @param {{ audioFallbacks?: string[], videoBuffer?: ArrayBuffer }} [options]
    * @returns {Promise<Blob>}
    */
-  static async downloadMuxedVideo(videoUrl, audioUrl, onProgress, signal = undefined) {
+  static async downloadMuxedVideo(videoUrl, audioUrl, onProgress, signal = undefined, options = {}) {
     if (!videoUrl) {
       throw new Error('Unable to resolve Reddit video stream URL');
     }
@@ -197,16 +248,57 @@ export class RedditVideoMuxer {
       signal?.throwIfAborted();
       if (!audioUrl) {
         if (onProgress) onProgress(10, 'Downloading video...');
-        const videoBuffer = await RedditVideoMuxer.fetchStreamWithProgress(videoUrl, onProgress, 10, 85, signal);
+        const videoBuffer = options.videoBuffer
+          || await RedditVideoMuxer.fetchStreamWithProgress(videoUrl, onProgress, 10, 85, signal);
         if (onProgress) onProgress(100, 'Ready!');
         return new Blob([videoBuffer], { type: 'video/mp4' });
       }
 
-      if (onProgress) onProgress(5, 'Downloading video track...');
-      const videoBuffer = await RedditVideoMuxer.fetchStreamWithProgress(videoUrl, onProgress, 5, 55, signal);
+      // Download video and audio tracks concurrently. Link a child AbortController
+      // to `signal` so a failure in one track cancels the sibling transfer promptly.
+      const pairAc = new AbortController();
+      const onParentAbort = () => pairAc.abort(signal?.reason);
+      if (signal) {
+        if (signal.aborted) pairAc.abort(signal.reason);
+        else signal.addEventListener('abort', onParentAbort, { once: true });
+      }
 
-      if (onProgress) onProgress(60, 'Downloading audio track...');
-      const audioBuffer = await RedditVideoMuxer.fetchStreamWithProgress(audioUrl, onProgress, 60, 30, signal);
+      let videoPct = options.videoBuffer ? 100 : 0;
+      let audioPct = 0;
+      const emitCombinedProgress = () => {
+        if (!onProgress) return;
+        const combined = Math.min(89, Math.round(5 + videoPct * 0.60 + audioPct * 0.25));
+        onProgress(combined, 'Downloading video & audio tracks...');
+      };
+
+      if (onProgress) onProgress(5, 'Downloading video & audio tracks...');
+      let videoBuffer;
+      let audioBuffer;
+      try {
+        [videoBuffer, audioBuffer] = await Promise.all([
+          options.videoBuffer
+            ? Promise.resolve(options.videoBuffer)
+            : RedditVideoMuxer.fetchStreamWithProgress(
+              videoUrl,
+              onProgress ? (pct) => { videoPct = pct; emitCombinedProgress(); } : undefined,
+              0,
+              100,
+              pairAc.signal
+            ),
+          RedditVideoMuxer.fetchStreamWithProgress(
+            audioUrl,
+            onProgress ? (pct) => { audioPct = pct; emitCombinedProgress(); } : undefined,
+            0,
+            100,
+            pairAc.signal
+          )
+        ]);
+      } catch (err) {
+        pairAc.abort(err);
+        throw err;
+      } finally {
+        signal?.removeEventListener('abort', onParentAbort);
+      }
 
       signal?.throwIfAborted();
       if (onProgress) onProgress(90, 'Multiplexing tracks...');
@@ -216,6 +308,22 @@ export class RedditVideoMuxer {
         if (onProgress) onProgress(100, 'Completed!');
         return mergedBlob;
       } catch (err) {
+        // Retry alternate audio tracks without re-downloading the video stream.
+        const fallbacks = Array.isArray(options.audioFallbacks) ? options.audioFallbacks : [];
+        if (/fragmented|multi-mdat/i.test(String(err?.message || '')) && fallbacks.length > 0) {
+          for (const altAudio of fallbacks) {
+            signal?.throwIfAborted();
+            try {
+              const altAudioBuffer = await RedditVideoMuxer.fetchStreamWithProgress(altAudio, undefined, 0, 100, signal);
+              signal?.throwIfAborted();
+              const recovered = await RedditVideoMuxer.mergeMp4Streams(videoBuffer, altAudioBuffer, true);
+              if (onProgress) onProgress(100, 'Completed!');
+              return recovered;
+            } catch (altErr) {
+              if (signal?.aborted) throw altErr;
+            }
+          }
+        }
         // Surface the mux failure instead of silently returning a video-only blob with
         // no audio (that masked a structural bug: broken chunk-offset tables).
         throw new Error(`Failed to mux video and audio: ${err?.message || err}`);

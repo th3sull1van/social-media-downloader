@@ -5,13 +5,15 @@
 import { FacebookDetector } from './FacebookDetector.js';
 import { FacebookNormalizer } from './FacebookNormalizer.js';
 import { FacebookNaming } from './FacebookNaming.js';
+import { FACEBOOK_THEME } from './FacebookTheme.js';
 import { CapabilitiesModel } from '../../core/domain/Capabilities.js';
 
 export class FacebookPlugin {
   static id = 'facebook';
   static displayName = 'Facebook';
   static themeClass = 'fb-theme';
-  static version = '1.2.2';
+  static theme = FACEBOOK_THEME;
+  static version = '1.3.0';
   static mainWorldScript = 'src/plugins/facebook/main-world/injected.js';
   static mediaHostSuffixes = ['fbcdn.net', 'facebook.com'];
 

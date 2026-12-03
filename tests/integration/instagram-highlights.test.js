@@ -45,6 +45,11 @@ export async function runInstagramHighlightsTests() {
   const profile = await profileReplay.send('FETCH_IG_PROFILE', { username: 'example_user' });
   assert.equal(profile.payload.profile.id, trayQuery.variables.user_id);
   assert.equal(profileReplay.requests.filter(r => r.name === 'PolarisProfilePostsQuery').length, 1);
+  assert.equal(profileReplay.requests.some(r => r.url.includes('web_profile_info')), false,
+    'deprecated REST web_profile_info lookup must not run on the normal profile path');
+  const postsRequest = profileReplay.requests.find(r => r.name === 'PolarisProfilePostsQuery');
+  assert.equal(postsRequest.variables.__relay_internal__pv__PolarisProductTagIndicatorEnabledrelayprovider, false,
+    'posts query must send every relay provider flag the live Relay operation requires');
   const wrongAuthor = structuredClone(capture);
   wrongAuthor.profileFeed.body.data.xdt_api__v1__feed__user_timeline_graphql_connection.edges[0].node.user.username = 'another_user';
   assert.equal((await createHighlightReplay(wrongAuthor).send('FETCH_IG_PROFILE', { username: 'example_user' })).payload.profile.id, undefined);
@@ -61,6 +66,10 @@ export async function runInstagramHighlightsTests() {
   const scriptProfile = await scriptDomReplay.send('FETCH_IG_PROFILE', { username: 'zero_post_user' });
   assert.equal(scriptProfile.payload.profile.id, '2199952056');
   assert.equal(scriptProfile.payload.profile.hdProfilePicUrl, 'https://scontent.cdninstagram.com/v/test_avatar.jpg');
+  const contentRequest = scriptDomReplay.requests.find(r => r.name === 'PolarisProfilePageContentQuery');
+  assert.ok(contentRequest, 'profile content query must still run after an inline-script ID hit');
+  assert.equal(contentRequest.variables.__relay_internal__pv__PolarisDSA16EntrypointEnabledrelayprovider, false,
+    'profile content query must send every relay provider flag the live Relay operation requires');
 
   // Posts and stories expose transport failures instead of converting them to
   // successful empty scans; already collected post nodes remain partial.
@@ -234,6 +243,7 @@ export async function runInstagramHighlightsTests() {
     assert.equal(v5Res.status, 'success');
     assert.equal(v5Res.payload.nodes.length, 42);
     assert.equal(v5Requests[0].docId, '29682302384688964');
+    assert.equal(v5Requests[0].variables.__relay_internal__pv__PolarisProductTagIndicatorEnabledrelayprovider, false);
     assert.equal(v5Requests[1].docId, '29246820014972723');
 
     // Negative case: when errors[] accompanies a null/broken edge or media-less node, scan MUST report partial.

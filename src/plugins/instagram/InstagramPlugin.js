@@ -5,13 +5,15 @@
 import { InstagramDetector } from './InstagramDetector.js';
 import { InstagramNormalizer } from './InstagramNormalizer.js';
 import { InstagramNaming } from './InstagramNaming.js';
+import { INSTAGRAM_THEME } from './InstagramTheme.js';
 import { CapabilitiesModel } from '../../core/domain/Capabilities.js';
 
 export class InstagramPlugin {
   static id = 'instagram';
   static displayName = 'Instagram';
   static themeClass = '';
-  static version = '1.2.2';
+  static theme = INSTAGRAM_THEME;
+  static version = '1.3.0';
   static mainWorldScript = 'src/plugins/instagram/main-world/injected.js';
   static mediaHostSuffixes = ['instagram.com', 'cdninstagram.com', 'fbcdn.net'];
 

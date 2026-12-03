@@ -407,7 +407,9 @@ export class RedditScanner {
         hadNetworkFailure = true;
         break;
       }
-      await new Promise(r => setTimeout(r, 400));
+      if (totalPosts < limit) {
+        await new Promise(r => setTimeout(r, 400));
+      }
     }
 
     // Reddit's profile listing can omit posts that remain available through
@@ -436,7 +438,9 @@ export class RedditScanner {
         hadNetworkFailure = true;
         break;
       }
-      await new Promise(r => setTimeout(r, 400));
+      if (totalPosts < limit && searchPages < 3) {
+        await new Promise(r => setTimeout(r, 400));
+      }
     }
 
     const status = hadNetworkFailure
@@ -499,7 +503,9 @@ export class RedditScanner {
       if (!nextAfter || seenCursors.has(nextAfter) || totalPosts === beforeCount) break;
       seenCursors.add(nextAfter);
       after = nextAfter;
-      await new Promise(r => setTimeout(r, 400));
+      if (totalPosts < limit) {
+        await new Promise(r => setTimeout(r, 400));
+      }
     }
 
     const status = hadNetworkFailure

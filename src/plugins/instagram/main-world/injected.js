@@ -266,44 +266,14 @@
     refreshSessionTokens();
 
     let targetUserId = null;
+    /** @type {any} */
     let fallbackInfo = null;
 
-    // Step 1: Query web_profile_info to retrieve target numeric user ID and basic metadata
-    try {
-      const restUrl = `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`;
-      const headers = {
-        'X-IG-App-ID': session.appId,
-        'X-ASBD-ID': session.asbdId,
-        'X-Requested-With': 'XMLHttpRequest'
-      };
-      if (session.csrfToken) headers['X-CSRFToken'] = session.csrfToken;
-
-      const res = await fetch(restUrl, { headers, credentials: 'include' });
-      if (res.ok) {
-        const json = await res.json();
-        const user = json.data?.user;
-        if (user) {
-          targetUserId = String(user.id || user.fbid_v2 || user.pk || '');
-          const hdPic = user.hd_profile_pic_url_info?.url || user.profile_pic_url_hd || user.profile_pic_url;
-          fallbackInfo = {
-            id: targetUserId,
-            pk: targetUserId,
-            username: user.username || username,
-            fullName: user.full_name,
-            profilePicUrl: user.profile_pic_url,
-            hdProfilePicUrl: hdPic,
-            mediaCount: user.edge_owner_to_timeline_media?.count || 0,
-            followerCount: user.edge_followed_by?.count || 0
-          };
-        }
-      }
-    } catch (e) {
-      console.warn('[SMD IG Injected] web_profile_info error:', e);
-    }
-
-    // web_profile_info can be rate-limited (HTTP 429).
-    // Inspect DOM inline scripts for target user numeric ID before attempting feed fetches.
-    if (!targetUserId && typeof document !== 'undefined') {
+    // Step 1: Resolve the target numeric user ID from the page's own inline scripts.
+    // The legacy REST web_profile_info endpoint is no longer used by Instagram's web client and
+    // answers HTTP 404 even for authenticated sessions (observed 2026-11-29), so it is only
+    // probed as a last resort after every local and GraphQL source has failed.
+    if (typeof document !== 'undefined') {
       try {
         const scripts = document.querySelectorAll('script:not([src])');
         for (const s of scripts) {
@@ -331,8 +301,8 @@
       }
     }
 
-    // web_profile_info can be rate-limited while the profile's GraphQL feed works.
-    // A single existing feed page provides the target ID; never use the viewer ID.
+    // A single existing feed page provides the target ID when the page exposes no numeric ID;
+    // never use the viewer ID.
     if (!targetUserId) {
       const nodes = await fetchAllPosts(username, 1, null, generation);
       const user = nodes.map(node => node.user).find(user =>
@@ -356,6 +326,7 @@
           __relay_internal__pv__PolarisProfileInformTreatmentBannerEnabledrelayprovider: false,
           __relay_internal__pv__PolarisWebSchoolsEnabledrelayprovider: false,
           __relay_internal__pv__PolarisProfileRingsGradientEnabledrelayprovider: true,
+          __relay_internal__pv__PolarisDSA16EntrypointEnabledrelayprovider: false,
           __relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider: true,
           __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: true
         };
@@ -369,7 +340,9 @@
             username: user.username || username,
             fullName: user.full_name || fallbackInfo?.fullName,
             hdProfilePicUrl: user.hd_profile_pic_url_info.url,
-            profilePicUrl: user.profile_pic_url || fallbackInfo?.profilePicUrl
+            profilePicUrl: user.profile_pic_url || fallbackInfo?.profilePicUrl,
+            mediaCount: user.media_count ?? fallbackInfo?.mediaCount,
+            followerCount: user.follower_count ?? fallbackInfo?.followerCount
           };
         }
       } catch (e) {
@@ -420,6 +393,43 @@
       } catch (e) {}
     }
 
+    // Step 5: Last-resort legacy REST lookup. The web client stopped using this endpoint and it
+    // answers HTTP 404 even for authenticated sessions, so it only runs when no local or GraphQL
+    // source produced a numeric ID, profile fallback or avatar.
+    if (!targetUserId && !fallbackInfo && !domAvatar) {
+      try {
+        const restUrl = `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`;
+        const headers = {
+          'X-IG-App-ID': session.appId,
+          'X-ASBD-ID': session.asbdId,
+          'X-Requested-With': 'XMLHttpRequest'
+        };
+        if (session.csrfToken) headers['X-CSRFToken'] = session.csrfToken;
+
+        const res = await fetch(restUrl, { headers, credentials: 'include' });
+        if (res.ok) {
+          const json = await res.json();
+          const user = json.data?.user;
+          if (user) {
+            targetUserId = String(user.id || user.fbid_v2 || user.pk || '');
+            const hdPic = user.hd_profile_pic_url_info?.url || user.profile_pic_url_hd || user.profile_pic_url;
+            fallbackInfo = {
+              id: targetUserId,
+              pk: targetUserId,
+              username: user.username || username,
+              fullName: user.full_name,
+              profilePicUrl: user.profile_pic_url,
+              hdProfilePicUrl: hdPic,
+              mediaCount: user.edge_owner_to_timeline_media?.count || 0,
+              followerCount: user.edge_followed_by?.count || 0
+            };
+          }
+        }
+      } catch (e) {
+        console.warn('[SMD IG Injected] web_profile_info error:', e);
+      }
+    }
+
     if (fallbackInfo || targetUserId || domAvatar) {
       return {
         ...(fallbackInfo || {}),
@@ -464,6 +474,7 @@
           __relay_internal__pv__PolarisMultiCaptionCarouselEnabledrelayprovider: true,
           __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: false,
           __relay_internal__pv__PolarisSEOIsCrawlerrelayprovider: false,
+          __relay_internal__pv__PolarisProductTagIndicatorEnabledrelayprovider: false,
           __relay_internal__pv__PolarisThreadsStyleCommentsEnabledrelayprovider: false,
           __relay_internal__pv__PolarisReelsRecoDebugOverlayEnabledrelayprovider: false
         };
@@ -519,6 +530,7 @@
           __relay_internal__pv__PolarisMultiCaptionCarouselEnabledrelayprovider: true,
           __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: false,
           __relay_internal__pv__PolarisSEOIsCrawlerrelayprovider: false,
+          __relay_internal__pv__PolarisProductTagIndicatorEnabledrelayprovider: false,
           __relay_internal__pv__PolarisThreadsStyleCommentsEnabledrelayprovider: false,
           __relay_internal__pv__PolarisReelsRecoDebugOverlayEnabledrelayprovider: false
         };

@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert';
 import { RedditVideoMuxer } from '../../src/plugins/reddit/RedditVideoMuxer.js';
+import { RedditPlugin } from '../../src/plugins/reddit/RedditPlugin.js';
 import { RedGifsResolver } from '../../src/plugins/reddit/RedGifsResolver.js';
 
 /** Alias for installing test fetch doubles without fighting lib.dom typings. */
@@ -442,6 +443,116 @@ export async function runMuxerTests() {
     }
     const audioTkhd = findBoxDeep(bytes, traks[1].start + 8, traks[1].end, 'tkhd');
     assert.strictEqual(view.getUint32(audioTkhd.start + 28), 10000, 'audio tkhd.duration must rescale into video mvhd.timescale');
+  }
+
+  // 9. PERF: downloadMuxedVideo fetches video and audio streams in parallel.
+  {
+    const saved = globalThis.fetch;
+    let activeFetches = 0;
+    let peakFetches = 0;
+    const vFile = buildMp4(1, new Uint8Array(24));
+    const aFile = buildMp4(1, new Uint8Array(16));
+    try {
+      anyFetch.fetch = async (url) => {
+        activeFetches++;
+        peakFetches = Math.max(peakFetches, activeFetches);
+        await new Promise((r) => setTimeout(r, 25));
+        activeFetches--;
+        const bytes = String(url).includes('AUDIO') ? aFile : vFile;
+        return {
+          ok: true,
+          headers: new Map([['content-length', String(bytes.byteLength)]]),
+          body: null,
+          arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+        };
+      };
+      const merged = await RedditVideoMuxer.downloadMuxedVideo(
+        'https://v.redd.it/par/DASH_720.mp4',
+        'https://v.redd.it/par/DASH_AUDIO_128.mp4'
+      );
+      assert.strictEqual(peakFetches, 2, `video and audio fetches must overlap (observed peak=${peakFetches})`);
+      assert.ok(merged.size > vFile.byteLength, 'merged blob must include audio track');
+    } finally {
+      globalThis.fetch = saved;
+    }
+  }
+
+  // 10. PERF: resolveStreams skips lower-resolution video and secondary audio HEAD probes
+  //     when fallbackUrl is already DASH_1080.mp4 and primary audio exists.
+  {
+    const saved = globalThis.fetch;
+    const probedUrls = [];
+    try {
+      anyFetch.fetch = async (url) => {
+        probedUrls.push(String(url));
+        const ok = String(url).endsWith('DASH_1080.mp4') || String(url).endsWith('DASH_AUDIO_128.mp4');
+        return { ok };
+      };
+      const streams = await RedditVideoMuxer.resolveStreams(
+        'https://v.redd.it/fast1080',
+        'https://v.redd.it/fast1080/DASH_1080.mp4?source=fallback'
+      );
+      assert.strictEqual(streams.videoUrl, 'https://v.redd.it/fast1080/DASH_1080.mp4');
+      assert.strictEqual(streams.audioUrl, 'https://v.redd.it/fast1080/DASH_AUDIO_128.mp4');
+      assert.ok(probedUrls.length <= 4, `expected <= 4 HEAD probes for 1080p + primary audio, got ${probedUrls.length}`);
+      assert.ok(!probedUrls.some((u) => u.includes('DASH_240.mp4')), 'should not probe 240p when 1080p exists');
+    } finally {
+      globalThis.fetch = saved;
+    }
+  }
+
+  // 11. PERF: RedditPlugin.resolveMedia reuses videoBuffer across audioFallbacks without
+  //     re-downloading the video stream when primary audio is fragmented.
+  {
+    const saved = globalThis.fetch;
+    const vFile = buildMp4(1, new Uint8Array(32));
+    const fragmentedAudio = new Uint8Array([...buildMp4(1, new Uint8Array(8)), ...box('moof', new Uint8Array(8))]);
+    const validAudio = buildMp4(1, new Uint8Array(16));
+    let videoGetCount = 0;
+    let audioGetCount = 0;
+    try {
+      anyFetch.fetch = async (url, opts) => {
+        const u = String(url);
+        if (opts?.method === 'HEAD') {
+          return {
+            ok: u.endsWith('DASH_720.mp4') || u.endsWith('DASH_AUDIO_128.mp4') || u.endsWith('DASH_audio.mp4')
+          };
+        }
+        if (u.endsWith('DASH_720.mp4')) {
+          videoGetCount++;
+          return {
+            ok: true,
+            headers: new Map([['content-length', String(vFile.byteLength)]]),
+            body: null,
+            arrayBuffer: async () => vFile.buffer.slice(vFile.byteOffset, vFile.byteOffset + vFile.byteLength)
+          };
+        }
+        audioGetCount++;
+        const payload = u.endsWith('DASH_AUDIO_128.mp4') ? fragmentedAudio : validAudio;
+        return {
+          ok: true,
+          headers: new Map([['content-length', String(payload.byteLength)]]),
+          body: null,
+          arrayBuffer: async () => payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength)
+        };
+      };
+      const artifact = await RedditPlugin.resolveMedia({
+        id: 'vid_reuse',
+        type: 'video',
+        url: 'https://v.redd.it/reuse/DASH_720.mp4',
+        metadata: {
+          postId: 'reuse',
+          subreddit: 'videos',
+          baseUrl: 'https://v.redd.it/reuse',
+          fallbackUrl: 'https://v.redd.it/reuse/DASH_720.mp4?source=fallback'
+        }
+      });
+      assert.strictEqual(artifact.kind, 'generated');
+      assert.strictEqual(videoGetCount, 1, `video must only be downloaded once across audio fallbacks (got ${videoGetCount})`);
+      assert.strictEqual(audioGetCount, 2, 'should attempt primary then fallback audio track');
+    } finally {
+      globalThis.fetch = saved;
+    }
   }
 }
 

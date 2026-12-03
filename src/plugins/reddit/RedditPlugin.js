@@ -9,6 +9,7 @@ import { RedditScanner } from './RedditScanner.js';
 import { RedditVideoMuxer } from './RedditVideoMuxer.js';
 import { RedGifsResolver } from './RedGifsResolver.js';
 import { RedditMessages } from './RedditMessages.js';
+import { REDDIT_THEME } from './RedditTheme.js';
 import { CapabilitiesModel } from '../../core/domain/Capabilities.js';
 import { DownloadArtifactModel } from '../../core/domain/DownloadArtifact.js';
 
@@ -16,7 +17,8 @@ export class RedditPlugin {
   static id = 'reddit';
   static displayName = 'Reddit';
   static themeClass = 'reddit-theme';
-  static version = '1.2.2';
+  static theme = REDDIT_THEME;
+  static version = '1.3.0';
   static mainWorldScript = null;
   static mediaHostSuffixes = ['reddit.com', 'redd.it', 'redditmedia.com', 'redditstatic.com', 'redgifs.com', 'imgur.com'];
 
@@ -70,26 +72,13 @@ export class RedditPlugin {
   static async resolveMedia(item, context = {}) {
     if (item.metadata?.baseUrl) {
       const streams = await RedditVideoMuxer.resolveStreams(item.metadata.baseUrl, item.metadata.fallbackUrl, context.signal);
-      let muxedBlob;
-      try {
-        muxedBlob = await RedditVideoMuxer.downloadMuxedVideo(streams.videoUrl, streams.audioUrl, undefined, context.signal);
-      } catch (err) {
-        if (/fragmented|multi-mdat/i.test(String(err?.message || '')) && Array.isArray(streams.audioFallbacks) && streams.audioFallbacks.length > 0) {
-          let recovered = null;
-          for (const altAudio of streams.audioFallbacks) {
-            try {
-              recovered = await RedditVideoMuxer.downloadMuxedVideo(streams.videoUrl, altAudio, undefined, context.signal);
-              break;
-            } catch (altErr) {
-              if (context.signal?.aborted) throw altErr;
-            }
-          }
-          if (!recovered) throw err;
-          muxedBlob = recovered;
-        } else {
-          throw err;
-        }
-      }
+      const muxedBlob = await RedditVideoMuxer.downloadMuxedVideo(
+        streams.videoUrl,
+        streams.audioUrl,
+        undefined,
+        context.signal,
+        { audioFallbacks: streams.audioFallbacks }
+      );
       const filename = RedditNaming.resolveRelativePath(item, undefined, true);
       return DownloadArtifactModel.generated(muxedBlob, filename, 'video/mp4');
     }
