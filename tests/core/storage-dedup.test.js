@@ -40,14 +40,22 @@ export async function runStorageDedupTests() {
     assert.strictEqual(settings.historicalDedup, false);
     assert.strictEqual(settings.defaultFormat, 'zip');
 
-    // Unknown keys and invalid defaultFormat values are ignored
-    await StorageService.saveSettings(/** @type {any} */ ({ defaultFormat: 'rar', injectedKey: 'bad' }));
+    // Unknown keys and invalid defaultFormat/colorScheme/popupExpanded values are ignored
+    await StorageService.saveSettings(/** @type {any} */ ({ defaultFormat: 'rar', colorScheme: 'neon', popupExpanded: 'yes', injectedKey: 'bad' }));
     settings = await StorageService.getSettings();
     assert.strictEqual(settings.defaultFormat, 'zip');
+    assert.strictEqual(settings.colorScheme, 'dark');
+    assert.strictEqual(settings.popupExpanded, false);
     assert.strictEqual(/** @type {any} */ (settings).injectedKey, undefined);
 
+    // Valid colorScheme & popupExpanded values persist cleanly
+    await StorageService.saveSettings({ colorScheme: 'light', popupExpanded: true });
+    settings = await StorageService.getSettings();
+    assert.strictEqual(settings.colorScheme, 'light');
+    assert.strictEqual(settings.popupExpanded, true);
+
     // Reset settings
-    await StorageService.saveSettings({ deduplicate: false, historicalDedup: false, defaultFormat: 'individual' });
+    await StorageService.saveSettings({ deduplicate: false, historicalDedup: false, defaultFormat: 'individual', colorScheme: 'dark', popupExpanded: false });
   }
 
   // 3. Historical Deduplication Signature Registry

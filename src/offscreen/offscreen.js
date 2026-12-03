@@ -3,22 +3,43 @@
  *
  * ZIP entries are written in STORE mode to an OPFS-backed file. OPFS is a hard
  * requirement for production packaging: there is intentionally no in-memory
- * fallback. Media content is received in bounded base64 chunks and entries use
- * ZIP data descriptors, so CRC and size do not need to be known up front.
+ * fallback. Media content is received either as zero-copy Transferable ArrayBuffers
+ * over a direct MessagePort or as bounded 512 KiB base64 chunks over runtime.sendMessage.
  */
 
-const CRC_TABLE = new Uint32Array(256);
-for (let i = 0; i < 256; i++) {
-  let c = i;
-  for (let k = 0; k < 8; k++) {
-    c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+const CRC_TABLES = (() => {
+  const t0 = new Uint32Array(256);
+  const t1 = new Uint32Array(256);
+  const t2 = new Uint32Array(256);
+  const t3 = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    t0[i] = c >>> 0;
   }
-  CRC_TABLE[i] = c;
-}
+  for (let i = 0; i < 256; i++) {
+    t1[i] = (t0[t0[i] & 0xFF] ^ (t0[i] >>> 8)) >>> 0;
+    t2[i] = (t0[t1[i] & 0xFF] ^ (t1[i] >>> 8)) >>> 0;
+    t3[i] = (t0[t2[i] & 0xFF] ^ (t2[i] >>> 8)) >>> 0;
+  }
+  return [t0, t1, t2, t3];
+})();
 
 function updateCrc32(crc, bytes) {
-  for (let i = 0; i < bytes.length; i++) {
-    crc = (CRC_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8)) >>> 0;
+  const [t0, t1, t2, t3] = CRC_TABLES;
+  let i = 0;
+  const len = bytes.length;
+  const limit = len - 3;
+  while (i < limit) {
+    crc ^= bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24);
+    crc = (t3[crc & 0xFF] ^ t2[(crc >>> 8) & 0xFF] ^ t1[(crc >>> 16) & 0xFF] ^ t0[(crc >>> 24) & 0xFF]) >>> 0;
+    i += 4;
+  }
+  while (i < len) {
+    crc = (t0[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8)) >>> 0;
+    i++;
   }
   return crc >>> 0;
 }
@@ -34,61 +55,66 @@ function getDosDateTime(date = new Date()) {
   return { dosTime, dosDate };
 }
 
-function createLocalHeader(nameBytes, dosTime, dosDate) {
-  const buf = new Uint8Array(30 + nameBytes.length);
-  const view = new DataView(buf.buffer);
+function writeLocalHeader(target, offset, nameBytes, dosTime, dosDate) {
+  const view = new DataView(target.buffer, target.byteOffset + offset, 30);
   view.setUint32(0, 0x04034b50, true); // PK\x03\x04
   view.setUint16(4, 20, true);         // Version needed to extract (2.0)
   view.setUint16(6, 0x0808, true);     // UTF-8 + data descriptor follows
-  view.setUint16(8, 0, true);           // Compression method: STORE
+  view.setUint16(8, 0, true);          // Compression method: STORE
   view.setUint16(10, dosTime, true);
   view.setUint16(12, dosDate, true);
-  view.setUint32(14, 0, true);          // CRC is in the data descriptor
-  view.setUint32(18, 0, true);           // Compressed size is in the descriptor
-  view.setUint32(22, 0, true);           // Uncompressed size is in the descriptor
+  view.setUint32(14, 0, true);         // CRC is in the data descriptor
+  view.setUint32(18, 0, true);         // Compressed size is in the descriptor
+  view.setUint32(22, 0, true);         // Uncompressed size is in the descriptor
   view.setUint16(26, nameBytes.length, true);
   view.setUint16(28, 0, true);
-  buf.set(nameBytes, 30);
+  target.set(nameBytes, offset + 30);
+}
+
+function createLocalHeader(nameBytes, dosTime, dosDate) {
+  const buf = new Uint8Array(30 + nameBytes.length);
+  writeLocalHeader(buf, 0, nameBytes, dosTime, dosDate);
   return buf;
 }
 
-function createDataDescriptor(crc32, size) {
-  const buf = new Uint8Array(16);
-  const view = new DataView(buf.buffer);
+function writeDataDescriptor(target, offset, crc32, size) {
+  const view = new DataView(target.buffer, target.byteOffset + offset, 16);
   view.setUint32(0, 0x08074b50, true); // PK\x07\x08
   view.setUint32(4, crc32, true);
   view.setUint32(8, size, true);
   view.setUint32(12, size, true);
+}
+
+function createDataDescriptor(crc32, size) {
+  const buf = new Uint8Array(16);
+  writeDataDescriptor(buf, 0, crc32, size);
   return buf;
 }
 
-function createCentralDirectoryHeader(entry) {
-  const buf = new Uint8Array(46 + entry.nameBytes.length);
-  const view = new DataView(buf.buffer);
+function writeCentralDirectoryHeader(target, offset, entry) {
+  const view = new DataView(target.buffer, target.byteOffset + offset, 46);
   view.setUint32(0, 0x02014b50, true); // PK\x01\x02
-  view.setUint16(4, 20, true);          // Version made by (2.0)
-  view.setUint16(6, 20, true);          // Version needed (2.0)
-  view.setUint16(8, 0x0808, true);      // UTF-8 + data descriptor follows
-  view.setUint16(10, 0, true);          // Compression method: STORE
+  view.setUint16(4, 20, true);         // Version made by (2.0)
+  view.setUint16(6, 20, true);         // Version needed (2.0)
+  view.setUint16(8, 0x0808, true);     // UTF-8 + data descriptor follows
+  view.setUint16(10, 0, true);         // Compression method: STORE
   view.setUint16(12, entry.dosTime, true);
   view.setUint16(14, entry.dosDate, true);
   view.setUint32(16, entry.crc32, true);
   view.setUint32(20, entry.size, true);
   view.setUint32(24, entry.size, true);
   view.setUint16(28, entry.nameBytes.length, true);
-  view.setUint16(30, 0, true);           // Extra field length
-  view.setUint16(32, 0, true);           // Comment length
-  view.setUint16(34, 0, true);           // Disk number start
-  view.setUint16(36, 0, true);           // Internal attributes
-  view.setUint32(38, 0, true);           // External attributes
+  view.setUint16(30, 0, true);         // Extra field length
+  view.setUint16(32, 0, true);         // Comment length
+  view.setUint16(34, 0, true);         // Disk number start
+  view.setUint16(36, 0, true);         // Internal attributes
+  view.setUint32(38, 0, true);         // External attributes
   view.setUint32(42, entry.offset, true);
-  buf.set(entry.nameBytes, 46);
-  return buf;
+  target.set(entry.nameBytes, offset + 46);
 }
 
-function createEocdRecord(entryCount, cdSize, cdOffset) {
-  const buf = new Uint8Array(22);
-  const view = new DataView(buf.buffer);
+function writeEocdRecord(target, offset, entryCount, cdSize, cdOffset) {
+  const view = new DataView(target.buffer, target.byteOffset + offset, 22);
   view.setUint32(0, 0x06054b50, true); // PK\x05\x06
   view.setUint16(4, 0, true);
   view.setUint16(6, 0, true);
@@ -97,7 +123,6 @@ function createEocdRecord(entryCount, cdSize, cdOffset) {
   view.setUint32(12, cdSize, true);
   view.setUint32(16, cdOffset, true);
   view.setUint16(20, 0, true);
-  return buf;
 }
 
 const textEncoder = new TextEncoder();
@@ -186,6 +211,7 @@ function reportProgress(patch) {
 const resources = new Map();
 const resourceUrls = new Map();
 const MAX_CHUNK_BYTES = 512 * 1024;
+const MAX_PORT_CHUNK_BYTES = 2 * 1024 * 1024;
 
 async function tempRoot() {
   const root = await navigator.storage.getDirectory();
@@ -326,8 +352,12 @@ async function resetState() {
 }
 
 function base64ToBytes(b64) {
-  if (typeof b64 !== 'string') throw new Error('invalid_data');
   if (typeof b64 !== 'string' || b64.length > Math.ceil(MAX_CHUNK_BYTES / 3) * 4) throw new Error('invalid_data');
+  if (typeof (/** @type {any} */ (Uint8Array)).fromBase64 === 'function') {
+    const bytes = /** @type {any} */ (Uint8Array).fromBase64(b64);
+    if (bytes.byteLength > MAX_CHUNK_BYTES) throw new Error('invalid_data');
+    return bytes;
+  }
   const bin = atob(b64);
   if (bin.length > MAX_CHUNK_BYTES) throw new Error('invalid_data');
   const bytes = new Uint8Array(bin.length);
@@ -335,10 +365,72 @@ function base64ToBytes(b64) {
   return bytes;
 }
 
+function decodeIncomingChunk(message) {
+  if (message.dataBuffer instanceof ArrayBuffer) {
+    if (message.dataBuffer.byteLength > MAX_PORT_CHUNK_BYTES) throw new Error('invalid_data');
+    return new Uint8Array(message.dataBuffer);
+  }
+  return base64ToBytes(message.dataB64);
+}
+
 async function writeBytes(bytes) {
   if (!state.writable) throw Object.assign(new Error('opfs_unavailable'), { code: 'opfs_unavailable' });
   await state.writable.write(bytes);
   state.currentOffset += bytes.byteLength;
+}
+
+async function addSingleEntry(name, message) {
+  if (!state.active) return { ok: false, reason: 'no_active_zip' };
+  if (state.cancelled) return { ok: false, reason: 'cancelled' };
+  if (state.currentEntry) return { ok: false, reason: 'entry_in_progress' };
+  if (state.entries.length >= MAX_ZIP_ENTRIES) return { ok: false, reason: 'entry_limit' };
+
+  let bytes;
+  try {
+    bytes = decodeIncomingChunk(message);
+  } catch {
+    return { ok: false, reason: 'invalid_data' };
+  }
+
+  const sanitizedName = sanitizeArchivePath(name);
+  const nameBytes = textEncoder.encode(sanitizedName);
+  const { dosTime, dosDate } = getDosDateTime();
+  const entryBytes = 30 + nameBytes.length + bytes.byteLength + ZIP_DATA_DESCRIPTOR_BYTES;
+  const projected = state.currentOffset + entryBytes + state.centralDirBytes + 46 + nameBytes.length + 22;
+  if (projected > MAX_ZIP_BYTES || bytes.byteLength > 0xFFFFFFFF) {
+    return { ok: false, reason: 'size_limit', jobBytes: state.currentOffset };
+  }
+
+  const crc32 = finalizeCrc32(updateCrc32(0xFFFFFFFF, bytes));
+  const combined = new Uint8Array(entryBytes);
+  writeLocalHeader(combined, 0, nameBytes, dosTime, dosDate);
+  if (bytes.byteLength > 0) combined.set(bytes, 30 + nameBytes.length);
+  writeDataDescriptor(combined, 30 + nameBytes.length + bytes.byteLength, crc32, bytes.byteLength);
+
+  const offset = state.currentOffset;
+  try {
+    await writeBytes(combined);
+    state.centralDirBytes += 46 + nameBytes.length;
+    state.entries.push({
+      nameBytes,
+      crc32,
+      size: bytes.byteLength,
+      offset,
+      dosTime,
+      dosDate
+    });
+    state.completed++;
+    return { ok: true, path: sanitizedName, size: bytes.byteLength, crc32, jobBytes: state.currentOffset };
+  } catch (error) {
+    try {
+      await state.writable.truncate(offset);
+      await state.writable.seek(offset);
+      state.currentOffset = offset;
+    } catch {
+      await closeAndCleanupZip();
+    }
+    return { ok: false, reason: dataErrorReason(error), jobBytes: state.currentOffset };
+  }
 }
 
 async function beginEntry(name) {
@@ -374,7 +466,7 @@ async function beginEntry(name) {
   }
 }
 
-async function writeChunk(entryId, dataB64) {
+async function writeChunk(entryId, message) {
   if (!state.active) return { ok: false, reason: 'no_active_zip' };
   if (state.cancelled) return { ok: false, reason: 'cancelled' };
   const entry = state.currentEntry;
@@ -382,7 +474,7 @@ async function writeChunk(entryId, dataB64) {
 
   let bytes;
   try {
-    bytes = base64ToBytes(dataB64);
+    bytes = decodeIncomingChunk(message);
   } catch (error) {
     return { ok: false, reason: 'invalid_data' };
   }
@@ -449,11 +541,6 @@ async function endEntry(entryId) {
     });
     state.currentEntry = null;
     state.completed++;
-    reportProgress({
-      status: 'DOWNLOADING_BLOBS',
-      completed: state.completed,
-      jobBytes: state.currentOffset
-    });
     return { ok: true, size: entry.size, crc32, jobBytes: state.currentOffset };
   } catch (error) {
     await abortEntry(entryId);
@@ -483,17 +570,20 @@ async function finishZip(zipFilename, discard) {
       return { ok: false, reason: 'size_limit', completed: state.completed };
     }
 
+    // Assemble the entire Central Directory + EOCD into one contiguous buffer
+    // so OPFS performs 1 single write instead of N+1 tiny ~90-byte disk writes.
+    const trailer = new Uint8Array(cdSize + 22);
+    let cursor = 0;
     for (let i = 0; i < state.entries.length; i++) {
-      const cdHeader = createCentralDirectoryHeader(state.entries[i]);
-      await writeBytes(cdHeader);
-      const pct = state.entries.length === 0 ? 80 : Math.round(((i + 1) / state.entries.length) * 80);
-      if (pct !== state.lastPct) {
-        state.lastPct = pct;
-        reportProgress({ status: 'PACKAGING_ZIP', zipPercent: pct });
-      }
+      const entry = state.entries[i];
+      writeCentralDirectoryHeader(trailer, cursor, entry);
+      cursor += 46 + entry.nameBytes.length;
     }
+    writeEocdRecord(trailer, cursor, state.entries.length, cdSize, cdStartOffset);
 
-    await writeBytes(createEocdRecord(state.entries.length, cdSize, cdStartOffset));
+    await writeBytes(trailer);
+    reportProgress({ status: 'PACKAGING_ZIP', zipPercent: 80 });
+
     const published = await publishResource(resources.get(state.sessionId));
     state.writable = null;
     state.entries = [];
@@ -510,15 +600,17 @@ async function finishZip(zipFilename, discard) {
 async function handleMessage(message) {
   const { type, sessionId, resourceId } = message;
   if (type === 'OFFSCREEN_ABORT_ZIP' && sessionId && !resources.has(sessionId)) return { ok: true };
-  if (['OFFSCREEN_BEGIN_ENTRY', 'OFFSCREEN_WRITE_CHUNK', 'OFFSCREEN_END_ENTRY',
-       'OFFSCREEN_ABORT_ENTRY', 'OFFSCREEN_FINISH_ZIP', 'OFFSCREEN_ABORT_ZIP'].includes(type) &&
+  if (['OFFSCREEN_BEGIN_ENTRY', 'OFFSCREEN_ADD_SINGLE_ENTRY', 'OFFSCREEN_WRITE_CHUNK',
+       'OFFSCREEN_END_ENTRY', 'OFFSCREEN_ABORT_ENTRY', 'OFFSCREEN_FINISH_ZIP',
+       'OFFSCREEN_ABORT_ZIP'].includes(type) &&
       (!sessionId || sessionId !== state.sessionId)) {
     return { ok: false, reason: 'stale_session' };
   }
   switch (type) {
     case 'OFFSCREEN_BEGIN_ZIP': return resetState();
+    case 'OFFSCREEN_ADD_SINGLE_ENTRY': return addSingleEntry(message.name, message);
     case 'OFFSCREEN_BEGIN_ENTRY': return beginEntry(message.name);
-    case 'OFFSCREEN_WRITE_CHUNK': return writeChunk(message.entryId, message.dataB64);
+    case 'OFFSCREEN_WRITE_CHUNK': return writeChunk(message.entryId, message);
     case 'OFFSCREEN_END_ENTRY': return endEntry(message.entryId);
     case 'OFFSCREEN_ABORT_ENTRY': return abortEntry(message.entryId);
     case 'OFFSCREEN_FINISH_ZIP': return finishZip(message.zipFilename, message.discard);
@@ -537,7 +629,7 @@ async function handleMessage(message) {
     case 'OFFSCREEN_WRITE_BLOB_CHUNK': {
       const resource = resources.get(resourceId);
       if (!resource?.writable || resourceId === state.sessionId) return { ok: false, reason: 'resource_not_active' };
-      await resource.writable.write(base64ToBytes(message.dataB64));
+      await resource.writable.write(decodeIncomingChunk(message));
       return { ok: true };
     }
     case 'OFFSCREEN_END_BLOB': {
@@ -549,6 +641,24 @@ async function handleMessage(message) {
     case 'OFFSCREEN_ABORT_BLOB':
       if (resources.has(resourceId) && resourceId !== state.sessionId) await removeResource(resourceId);
       return { ok: true };
+    case 'OFFSCREEN_TRIGGER_ANCHOR_DOWNLOAD': {
+      if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') {
+        return { ok: false, reason: 'dom_unavailable' };
+      }
+      const url = message.objectUrl;
+      if (typeof url !== 'string' || !resourceUrls.has(url)) {
+        return { ok: false, reason: 'unknown_blob_url' };
+      }
+      const filename = String(message.filename || '').split(/[\\/]/).pop() || 'download.bin';
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      return { ok: true, filename };
+    }
     case 'OFFSCREEN_REVOKE_BLOB_URLS':
       if (!Array.isArray(message.urls)) return { ok: false, reason: 'invalid_data' };
       for (const url of message.urls) {
@@ -562,12 +672,38 @@ async function handleMessage(message) {
 
 /** @type {Promise<any>} */
 let messageQueue = Promise.resolve();
+
+function enqueueOperation(message) {
+  const operation = messageQueue.then(() => handleMessage(message));
+  messageQueue = operation.catch(() => {});
+  return operation;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message?.type?.startsWith('OFFSCREEN_')) return;
   // Content scripts cannot create/delete extension-owned files.
   if (sender.tab || (sender.id && sender.id !== chrome.runtime.id)) return;
-  const operation = messageQueue.then(() => handleMessage(message));
-  messageQueue = operation.catch(() => {});
-  operation.then(sendResponse, (error) => sendResponse({ ok: false, reason: dataErrorReason(error, 'opfs_operation_failed') }));
+  enqueueOperation(message).then(
+    sendResponse,
+    (error) => sendResponse({ ok: false, reason: dataErrorReason(error, 'opfs_operation_failed') })
+  );
   return true;
 });
+
+// Zero-copy Transferable MessagePort channel initiated by our own Service Worker.
+if (typeof navigator !== 'undefined' && navigator.serviceWorker?.addEventListener) {
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    if (event.data?.type !== 'SMD_OFFSCREEN_INIT_PORT' || !event.ports?.[0]) return;
+    const port = event.ports[0];
+    port.onmessage = (portEvent) => {
+      const reqId = portEvent.data?.reqId;
+      const msg = portEvent.data?.message;
+      if (typeof reqId !== 'number' || !msg?.type?.startsWith('OFFSCREEN_')) return;
+      enqueueOperation(msg).then(
+        (response) => port.postMessage({ reqId, response }),
+        (error) => port.postMessage({ reqId, response: { ok: false, reason: dataErrorReason(error, 'opfs_operation_failed') } })
+      );
+    };
+    port.postMessage({ type: 'SMD_OFFSCREEN_PORT_READY' });
+  });
+}

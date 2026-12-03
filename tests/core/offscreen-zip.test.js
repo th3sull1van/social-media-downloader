@@ -14,6 +14,7 @@ export function makeOpfs() {
   const files = new Map();
   const directories = new Map();
   const faults = { remove: false, write: false, close: false };
+  const stats = { writes: 0, zipWrites: 0 };
   function directory(path = '') {
     const handle = {
       kind: 'directory',
@@ -51,6 +52,8 @@ export function makeOpfs() {
             return {
               async write(value) {
                 if (faults.write) throw new Error('write_failed');
+                stats.writes++;
+                if (name === 'payload') stats.zipWrites++;
                 const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : new Uint8Array(value);
                 const end = file.cursor + bytes.byteLength;
                 if (end > file.bytes.byteLength) {
@@ -73,7 +76,7 @@ export function makeOpfs() {
     };
     return handle;
   }
-  return { root: directory(), files, directories, faults };
+  return { root: directory(), files, directories, faults, stats };
 }
 
 export function makeContext({ storage = true, opfs = storage ? makeOpfs() : null } = {}) {
@@ -385,6 +388,110 @@ export async function runOffscreenZipTests() {
     assert.equal(cjkEntries.length, 2);
     assert.notEqual(cjkEntries[0].name, cjkEntries[1].name, 'CJK ZIP entries must remain distinct');
     assert.ok(cjkEntries.every((e) => e.name.endsWith('.jpg')), 'all CJK ZIP entries must retain .jpg extension');
+
+    // PERF-01: ArchiveService.pipeSource coalesces many small ReadableStream chunks into
+    // full-sized writes while preserving exact bytes and fail-fast first-chunk behavior.
+    {
+      const chunkCount = 40;
+      const chunkSize = 16 * 1024; // 16 KiB -> 640 KiB total
+      const expected = new Uint8Array(chunkCount * chunkSize);
+      for (let i = 0; i < expected.length; i++) expected[i] = (i * 31) & 0xff;
+      const stream = new ReadableStream({
+        start(controller) {
+          for (let c = 0; c < chunkCount; c++) {
+            controller.enqueue(expected.subarray(c * chunkSize, (c + 1) * chunkSize));
+          }
+          controller.close();
+        }
+      });
+      const writtenChunks = [];
+      await ArchiveService.pipeSource(stream, async (bytes) => {
+        writtenChunks.push(new Uint8Array(bytes));
+        return { ok: true };
+      });
+      assert.ok(writtenChunks.length <= 3, `expected <= 3 coalesced writes for 40x16KiB stream, got ${writtenChunks.length}`);
+      const totalWritten = writtenChunks.reduce((sum, b) => sum + b.byteLength, 0);
+      assert.equal(totalWritten, expected.byteLength);
+      const reassembled = new Uint8Array(totalWritten);
+      let off = 0;
+      for (const part of writtenChunks) { reassembled.set(part, off); off += part.byteLength; }
+      assert.equal(ArchiveService.computeCrc32(reassembled), ArchiveService.computeCrc32(expected));
+    }
+
+    // PERF-02: OFFSCREEN_ADD_SINGLE_ENTRY performs 1 OPFS write per entry, finishZip writes
+    // the entire Central Directory + EOCD in 1 OPFS write, and slicing-by-4 CRC-32 matches RFC vectors.
+    {
+      assert.equal(ArchiveService.computeCrc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+
+      const perfCtx = makeContext();
+      assert.equal((await perfCtx.send({ type: 'OFFSCREEN_BEGIN_ZIP' })).ok, true);
+      perfCtx.opfs.stats.zipWrites = 0;
+
+      const entryCount = 20;
+      for (let i = 0; i < entryCount; i++) {
+        const payload = i === 0
+          ? new TextEncoder().encode('123456789')
+          : new TextEncoder().encode(`perf-entry-${i}-${'x'.repeat(256)}`);
+        const res = await perfCtx.send({
+          type: 'OFFSCREEN_ADD_SINGLE_ENTRY',
+          name: `batch/item_${i}.txt`,
+          dataBuffer: payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength)
+        });
+        assert.equal(res.ok, true, `single-entry write ${i} must succeed`);
+        if (i === 0) assert.equal(res.crc32, 0xcbf43926, 'offscreen slicing-by-4 CRC-32 must match standard vector');
+      }
+      assert.equal(perfCtx.opfs.stats.zipWrites, entryCount, `expected 1 OPFS ZIP write per single entry (${entryCount}), got ${perfCtx.opfs.stats.zipWrites}`);
+
+      const writesBeforeFinish = perfCtx.opfs.stats.zipWrites;
+      const finPerf = await perfCtx.send({ type: 'OFFSCREEN_FINISH_ZIP', zipFilename: 'perf.zip', discard: false });
+      assert.equal(finPerf.ok, true);
+      const finishWrites = perfCtx.opfs.stats.zipWrites - writesBeforeFinish;
+      assert.equal(finishWrites, 1, `finishZip must write Central Directory + EOCD in 1 OPFS ZIP write (got ${finishWrites})`);
+
+      const perfZipBytes = new Uint8Array(await perfCtx.getLastObject().arrayBuffer());
+      const perfEntries = await readZipEntries(perfZipBytes);
+      assert.equal(perfEntries.length, entryCount);
+      assert.equal(new TextDecoder().decode(perfEntries[0].payload), '123456789');
+      assert.equal(new TextDecoder().decode(perfEntries[19].payload), `perf-entry-19-${'x'.repeat(256)}`);
+    }
+
+    // PERF-03: Sequential multi-part ZIP sessions in the same offscreen instance
+    // produce independent valid archives and release all OPFS files cleanly.
+    {
+      const mpCtx = makeContext();
+      const b1 = await mpCtx.send({ type: 'OFFSCREEN_BEGIN_ZIP' });
+      assert.equal(b1.ok, true);
+      assert.equal((await mpCtx.send({
+        type: 'OFFSCREEN_ADD_SINGLE_ENTRY',
+        name: 'part1/a.txt',
+        dataBuffer: new TextEncoder().encode('part-one-data').buffer
+      })).ok, true);
+      const f1 = await mpCtx.send({ type: 'OFFSCREEN_FINISH_ZIP', zipFilename: 'batch_part1.zip', discard: false });
+      assert.equal(f1.ok, true);
+      const part1Bytes = new Uint8Array(await mpCtx.getLastObject().arrayBuffer());
+      assert.equal((await mpCtx.send({ type: 'OFFSCREEN_REVOKE_BLOB_URLS', urls: [f1.objectUrl] })).ok, true);
+
+      const b2 = await mpCtx.send({ type: 'OFFSCREEN_BEGIN_ZIP' });
+      assert.equal(b2.ok, true);
+      assert.notEqual(b2.sessionId, b1.sessionId);
+      assert.equal((await mpCtx.send({
+        type: 'OFFSCREEN_ADD_SINGLE_ENTRY',
+        name: 'part2/b.txt',
+        dataBuffer: new TextEncoder().encode('part-two-data').buffer
+      })).ok, true);
+      const f2 = await mpCtx.send({ type: 'OFFSCREEN_FINISH_ZIP', zipFilename: 'batch_part2.zip', discard: false });
+      assert.equal(f2.ok, true);
+      const part2Bytes = new Uint8Array(await mpCtx.getLastObject().arrayBuffer());
+      assert.equal((await mpCtx.send({ type: 'OFFSCREEN_REVOKE_BLOB_URLS', urls: [f2.objectUrl] })).ok, true);
+
+      const p1Entries = await readZipEntries(part1Bytes);
+      const p2Entries = await readZipEntries(part2Bytes);
+      assert.equal(p1Entries.length, 1);
+      assert.equal(new TextDecoder().decode(p1Entries[0].payload), 'part-one-data');
+      assert.equal(p2Entries.length, 1);
+      assert.equal(new TextDecoder().decode(p2Entries[0].payload), 'part-two-data');
+      assert.equal(mpCtx.opfs.files.size, 0, 'all OPFS temp files must be reclaimed after both parts finish');
+    }
   } finally {
     runtime.chrome = savedChrome;
     globalThis.fetch = savedFetch;

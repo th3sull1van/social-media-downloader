@@ -44,13 +44,13 @@ function installChromeStub({ downloadImpl, offscreenReply, downloadState = 'comp
           serialized = { __serializationError: err.message };
         }
         recorded.offscreenMessages.push(serialized);
+        const response = offscreenReply
+          ? offscreenReply(serialized)
+          : { ok: true, objectUrl: 'blob:stubbed', resourceId: 'stub-resource', sessionId: 'stub-session' };
         if (typeof cb === 'function') {
-          const response = offscreenReply
-            ? offscreenReply(serialized)
-            : { ok: true, objectUrl: 'blob:stubbed', resourceId: 'stub-resource', sessionId: 'stub-session' };
           cb(response);
         }
-        return Promise.resolve(offscreenReply ? offscreenReply(serialized) : { ok: true, objectUrl: 'blob:stubbed', resourceId: 'stub-resource', sessionId: 'stub-session' });
+        return Promise.resolve(response);
       }
     },
     tabs: {
@@ -78,7 +78,9 @@ function installChromeStub({ downloadImpl, offscreenReply, downloadState = 'comp
         }
       },
       search: (query, cb) => {
-        const result = [{ id: query.id, state: downloadState, filename: 'SMD/test.zip' }];
+        const recordedDownload = recorded.downloads[Number(query.id) - 1];
+        const result = [{ id: query.id, state: downloadState,
+          filename: recordedDownload?.filename || 'SMD/test.zip' }];
         if (typeof cb === 'function') cb(result);
         return Promise.resolve(result);
       }
@@ -794,5 +796,323 @@ export async function runDownloadManagerTests() {
     assert.ok(first.endsWith('.jpg') && second.endsWith('.jpg'), 'uniquified CJK paths must retain .jpg');
     assert.ok(new TextEncoder().encode(first.split('/').pop()).length <= 200);
     assert.ok(new TextEncoder().encode(second.split('/').pop()).length <= 200);
+  }
+
+  // 17. A competing download manager (IDM) overriding the filename is surfaced on
+  //     individual downloads instead of silently saving opaque blob ids.
+  {
+    installChromeStub();
+    const uuid = 'fd96ab8a-e504-4378-8492-c1153f59876a';
+    chromeRef.chrome.downloads.search = (query, cb) => {
+      const result = [{ id: query.id, state: 'complete', filename: `C:\\Users\\test\\Downloads\\${uuid}` }];
+      if (typeof cb === 'function') cb(result);
+      return Promise.resolve(result);
+    };
+    const dm = new DownloadManager(registry);
+    await dm.processIndividualDownloads(null, 'testplatform', 'T', /** @type {any} */ ([
+      makeItem('idm_1', 'https://cdn.test/idm.jpg')
+    ]), { deduplicate: false });
+    uninstallChromeStub();
+    assert.strictEqual(dm.activeJob.status, 'COMPLETED');
+    assert.strictEqual(dm.activeJob.filenameOverridden, true,
+      'an opaque blob basename means another download manager renamed the file');
+  }
+
+  // 18. Chrome's "uniquify" suffix ("name (1).jpg") is not an override.
+  {
+    installChromeStub();
+    chromeRef.chrome.downloads.search = (query, cb) => {
+      const result = [{ id: query.id, state: 'complete',
+        filename: 'C:\\Users\\test\\Downloads\\SMD\\T\\keep_1 (1).jpg' }];
+      if (typeof cb === 'function') cb(result);
+      return Promise.resolve(result);
+    };
+    const dm = new DownloadManager(registry);
+    await dm.processIndividualDownloads(null, 'testplatform', 'T', /** @type {any} */ ([
+      makeItem('keep_1', 'https://cdn.test/keep.jpg')
+    ]), { deduplicate: false });
+    uninstallChromeStub();
+    assert.strictEqual(dm.activeJob.filenameOverridden, undefined,
+      'a uniquified name still preserves the requested basename');
+  }
+
+  // 19. PERF: ZIP download buffers small direct responses concurrently outside
+  //     ArchiveService.withEntryLock so network bodies overlap instead of serializing.
+  {
+    let entrySeq = 0;
+    installChromeStub({
+      offscreenReply: (msg) => {
+        if (msg.type === 'OFFSCREEN_BEGIN_ZIP') return { ok: true, sessionId: 'par-session' };
+        if (msg.type === 'OFFSCREEN_BEGIN_ENTRY') return { ok: true, entryId: `par-e-${++entrySeq}`, jobBytes: 1024 };
+        if (msg.type === 'OFFSCREEN_WRITE_CHUNK' || msg.type === 'OFFSCREEN_END_ENTRY') return { ok: true, jobBytes: 1024 };
+        if (msg.type === 'OFFSCREEN_FINISH_ZIP') return { ok: true, objectUrl: 'blob:par-zip', completed: 4 };
+        return { ok: true };
+      }
+    });
+    const dm = new DownloadManager(registry);
+    let inBody = 0;
+    let peakInBody = 0;
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = /** @type {any} */ (async (url) => {
+      const payload = new Uint8Array(1024).fill(url.charCodeAt(url.length - 1));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (k) => (k.toLowerCase() === 'content-length' ? String(payload.byteLength) : null) },
+        body: new ReadableStream({
+          start(c) { c.enqueue(payload); c.close(); }
+        }),
+        async arrayBuffer() {
+          inBody++;
+          peakInBody = Math.max(peakInBody, inBody);
+          await new Promise((r) => setTimeout(r, 25));
+          inBody--;
+          return payload.buffer;
+        }
+      };
+    });
+    try {
+      const items = [0, 1, 2, 3].map((i) => makeItem(`par_${i}`, `https://cdn.test/par_${i}.jpg`));
+      await dm.processZipDownload(null, 'testplatform', 'ParZip', /** @type {any} */ (items), { deduplicate: false });
+      assert.strictEqual(dm.activeJob.status, 'COMPLETED');
+      assert.strictEqual(dm.activeJob.completed, 4);
+      assert.ok(peakInBody >= 3, `expected >= 3 concurrent ZIP body fetches outside entry lock, got ${peakInBody}`);
+    } finally {
+      globalThis.fetch = savedFetch;
+      uninstallChromeStub();
+    }
+  }
+
+  // 20. PERF: Individual downloads with deduplicate=true run distinct items concurrently.
+  {
+    installChromeStub();
+    const dm = new DownloadManager(registry);
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = /** @type {any} */ (async (url) => {
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 25));
+      inFlight--;
+      const bytes = new TextEncoder().encode(`unique-${url}`);
+      return { ok: true, status: 200, arrayBuffer: async () => bytes.buffer };
+    });
+    try {
+      const items = [0, 1, 2, 3].map((i) => makeItem(`dedup_par_${i}`, `https://cdn.test/dedup_par_${i}.jpg`));
+      await dm.processIndividualDownloads(null, 'testplatform', 'DedupPar', /** @type {any} */ (items), { deduplicate: true });
+      assert.strictEqual(dm.activeJob.status, 'COMPLETED');
+      assert.strictEqual(dm.activeJob.completed, 4);
+      assert.ok(peakInFlight >= 2, `expected concurrent dedup fetches (>= 2), got ${peakInFlight}`);
+    } finally {
+      globalThis.fetch = savedFetch;
+      uninstallChromeStub();
+    }
+  }
+
+  // 21. PERF: persistState() compacts downloadLedger to omit already-accounted entries.
+  {
+    installChromeStub();
+    /** @type {any} */
+    let lastPersisted = null;
+    chromeRef.chrome.storage = {
+      local: {
+        get(_keys, cb) { cb?.({}); return Promise.resolve({}); },
+        set(obj, cb) { lastPersisted = obj; cb?.(); return Promise.resolve(); },
+        remove(_keys, cb) { cb?.(); return Promise.resolve(); }
+      }
+    };
+    const dm = new DownloadManager(registry);
+    dm.activeJob = /** @type {any} */ ({
+      jobId: 'job_compact',
+      platform: 'testplatform',
+      targetName: 'T',
+      mode: 'individual',
+      status: 'DOWNLOADING',
+      total: 51,
+      completed: 50,
+      failed: 0,
+      skippedDuplicates: 0
+    });
+    for (let i = 1; i <= 50; i++) {
+      dm.downloadLedger.set(i, { state: 'complete', accounted: true });
+    }
+    dm.downloadLedger.set(51, { state: 'in_progress', accounted: false });
+    await dm.persistState();
+    uninstallChromeStub();
+    const persistedJob = lastPersisted?.['core.active_job'];
+    assert.ok(persistedJob, 'active job must be persisted');
+    assert.strictEqual(persistedJob.downloadLedger.length, 1, 'accounted entries must be pruned from persisted ledger');
+    assert.strictEqual(persistedJob.downloadLedger[0].id, 51);
+  }
+
+  // 22. Multi-part ZIP splitting: hitting size_limit on a non-empty ZIP automatically
+  //     flushes _part1.zip, opens a fresh OPFS session, and continues with _part2.zip, ...
+  {
+    let sessionSeq = 0;
+    let activeSession = null;
+    const sessionBytes = new Map();
+    const sessionEntries = new Map();
+    let activeEntryBytes = 0;
+    const MAX_TEST_ZIP_BYTES = 2000;
+
+    const recorded = installChromeStub({
+      offscreenReply: (msg) => {
+        if (msg.type === 'OFFSCREEN_BEGIN_ZIP') {
+          activeSession = `mp-sess-${++sessionSeq}`;
+          sessionBytes.set(activeSession, 0);
+          sessionEntries.set(activeSession, 0);
+          return { ok: true, sessionId: activeSession };
+        }
+        if (msg.type === 'OFFSCREEN_BEGIN_ENTRY') {
+          activeEntryBytes = 0;
+          return { ok: true, entryId: `e-${sessionEntries.get(activeSession)}`, jobBytes: sessionBytes.get(activeSession) };
+        }
+        if (msg.type === 'OFFSCREEN_WRITE_CHUNK') {
+          const chunkLen = Buffer.from(msg.dataB64, 'base64').length;
+          if ((sessionBytes.get(activeSession) || 0) + activeEntryBytes + chunkLen > MAX_TEST_ZIP_BYTES) {
+            return { ok: false, reason: 'size_limit', jobBytes: sessionBytes.get(activeSession) };
+          }
+          activeEntryBytes += chunkLen;
+          return { ok: true, jobBytes: (sessionBytes.get(activeSession) || 0) + activeEntryBytes };
+        }
+        if (msg.type === 'OFFSCREEN_ABORT_ENTRY') {
+          activeEntryBytes = 0;
+          return { ok: true };
+        }
+        if (msg.type === 'OFFSCREEN_END_ENTRY') {
+          sessionBytes.set(activeSession, (sessionBytes.get(activeSession) || 0) + activeEntryBytes);
+          sessionEntries.set(activeSession, (sessionEntries.get(activeSession) || 0) + 1);
+          activeEntryBytes = 0;
+          return { ok: true, jobBytes: sessionBytes.get(activeSession) };
+        }
+        if (msg.type === 'OFFSCREEN_FINISH_ZIP') {
+          return { ok: true, objectUrl: `blob:mp-${msg.sessionId}`, completed: sessionEntries.get(msg.sessionId) || 0 };
+        }
+        return { ok: true };
+      }
+    });
+
+    const dm = new DownloadManager(registry);
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = /** @type {any} */ (async (url) => {
+      const payload = new Uint8Array(900).fill(url.charCodeAt(url.length - 1));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (k) => (k.toLowerCase() === 'content-length' ? String(payload.byteLength) : null) },
+        arrayBuffer: async () => payload.buffer
+      };
+    });
+    try {
+      const items = [0, 1, 2, 3, 4].map((i) => makeItem(`mp_${i}`, `https://cdn.test/mp_${i}.jpg`));
+      await dm.processZipDownload(null, 'testplatform', 'BigBatch', /** @type {any} */ (items), { deduplicate: false });
+      assert.strictEqual(dm.activeJob.status, 'COMPLETED', 'multi-part ZIP job must complete instead of failing with FAILED_SIZE');
+      assert.strictEqual(dm.activeJob.completed, 5, 'all 5 items must be packed across parts');
+      assert.strictEqual(dm.activeJob.failed, 0);
+      assert.strictEqual(recorded.downloads.length, 3, `expected 3 ZIP parts for 5x900B with 2000B limit, got ${recorded.downloads.length}`);
+      assert.ok(recorded.downloads[0].filename.endsWith('_part1.zip'), `got ${recorded.downloads[0].filename}`);
+      assert.ok(recorded.downloads[1].filename.endsWith('_part2.zip'), `got ${recorded.downloads[1].filename}`);
+      assert.ok(recorded.downloads[2].filename.endsWith('_part3.zip'), `got ${recorded.downloads[2].filename}`);
+    } finally {
+      globalThis.fetch = savedFetch;
+      uninstallChromeStub();
+    }
+  }
+
+  // 23. Multi-part ZIP splitting: a single file that exceeds the limit on an empty ZIP
+  //     must still surface FAILED_SIZE cleanly without infinite rotation.
+  {
+    let beginCount = 0;
+    installChromeStub({
+      offscreenReply: (msg) => {
+        if (msg.type === 'OFFSCREEN_BEGIN_ZIP') return { ok: true, sessionId: `huge-${++beginCount}` };
+        if (msg.type === 'OFFSCREEN_BEGIN_ENTRY') return { ok: true, entryId: 'huge-e-1' };
+        if (msg.type === 'OFFSCREEN_WRITE_CHUNK') return { ok: false, reason: 'size_limit' };
+        if (msg.type === 'OFFSCREEN_FINISH_ZIP') return { ok: false, reason: 'discarded' };
+        return { ok: true };
+      }
+    });
+    const dm = new DownloadManager(registry);
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = /** @type {any} */ (async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => new Uint8Array(100).buffer
+    }));
+    try {
+      await dm.processZipDownload(null, 'testplatform', 'HugeSingle', /** @type {any} */ ([
+        makeItem('huge_1', 'https://cdn.test/huge.mp4')
+      ]), { deduplicate: false });
+      assert.strictEqual(dm.activeJob.status, 'FAILED_SIZE');
+      assert.strictEqual(beginCount, 1, 'must not rotate an empty ZIP when a single file exceeds the limit');
+    } finally {
+      globalThis.fetch = savedFetch;
+      uninstallChromeStub();
+    }
+  }
+
+  // 24. verifyDownloadedFilename reconfirms with chrome.downloads.search when an
+  //     in_progress search returned a temporary filename (e.g. .crdownload), avoiding
+  //     false-positive IDM override warnings on normal downloads.
+  {
+    const recorded = installChromeStub({ downloadState: 'in_progress' });
+    let searchCalls = 0;
+    chromeRef.chrome.downloads.search = (query, cb) => {
+      searchCalls++;
+      const result = searchCalls === 1
+        ? [{ id: query.id, state: 'in_progress', filename: 'C:\\Users\\test\\Downloads\\Unconfirmed 12345.crdownload' }]
+        : [{ id: query.id, state: 'complete', filename: 'C:\\Users\\test\\Downloads\\SMD\\T\\clean_1.jpg' }];
+      if (typeof cb === 'function') cb(result);
+      return Promise.resolve(result);
+    };
+    const dm = new DownloadManager(registry);
+    const run = dm.processIndividualDownloads(null, 'testplatform', 'T', /** @type {any} */ ([
+      makeItem('clean_1', 'https://cdn.test/clean.jpg')
+    ]), { deduplicate: false });
+    await new Promise((r) => setTimeout(r, 15));
+    for (const listener of recorded.changedListeners) {
+      listener({ id: 1, state: { current: 'complete' } });
+    }
+    await run;
+    uninstallChromeStub();
+    assert.strictEqual(dm.activeJob.status, 'COMPLETED');
+    assert.strictEqual(dm.activeJob.filenameOverridden, undefined,
+      'temporary in_progress filename must not trigger a false-positive IDM override warning');
+  }
+
+  // 25. downloadBlobUrl prefers offscreen <a download="..."> + downloads.onCreated
+  //     when available so Chromium sets suggested_name before onDeterminingFilename (IDM safe).
+  {
+    const createdListeners = new Set();
+    let anchorClicked = null;
+    const recorded = installChromeStub({
+      offscreenReply: (msg) => {
+        if (msg.type === 'OFFSCREEN_TRIGGER_ANCHOR_DOWNLOAD') {
+          anchorClicked = { objectUrl: msg.objectUrl, filename: msg.filename };
+          queueMicrotask(() => {
+            for (const fn of createdListeners) {
+              fn({ id: 77, url: msg.objectUrl, finalUrl: msg.objectUrl, state: 'in_progress' });
+            }
+          });
+          return { ok: true, filename: msg.filename };
+        }
+        return { ok: true };
+      }
+    });
+    chromeRef.chrome.downloads.onCreated = {
+      addListener: (fn) => createdListeners.add(fn),
+      removeListener: (fn) => createdListeners.delete(fn)
+    };
+    const dm = new DownloadManager(registry);
+    const id = await dm.downloadBlobUrl('blob:chrome-extension://ext/abc-123', 'SMD/instagram-user-2026_part1.zip');
+    uninstallChromeStub();
+    assert.strictEqual(id, 77, 'should adopt downloadId emitted by chrome.downloads.onCreated');
+    assert.deepStrictEqual(anchorClicked, {
+      objectUrl: 'blob:chrome-extension://ext/abc-123',
+      filename: 'instagram-user-2026_part1.zip'
+    });
+    assert.strictEqual(recorded.downloads.length, 0, 'should not fall back to chrome.downloads.download when anchor succeeded');
+    assert.strictEqual(createdListeners.size, 0, 'onCreated listener must be cleaned up');
   }
 };

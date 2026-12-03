@@ -9,6 +9,76 @@ import { ArchiveService } from '../services/ArchiveService.js';
 import { StorageService } from '../services/StorageService.js';
 import { Logger } from '../services/LoggingService.js';
 
+const IN_FLIGHT_BYTE_BUDGET = 24 * 1024 * 1024;
+const ZIP_BUFFER_THRESHOLD_BYTES = 8 * 1024 * 1024;
+const PERSIST_COALESCE_MS = 150;
+const PROGRESS_THROTTLE_MS = 60;
+
+/**
+ * Memory-bounded semaphore capping total in-flight buffered media bytes across
+ * concurrent workers. Single payloads larger than `maxBytes` acquire the full
+ * budget so they run exclusively without deadlocking.
+ */
+class ByteBudgetSemaphore {
+  /** @param {number} maxBytes */
+  constructor(maxBytes) {
+    this.maxBytes = Math.max(1, maxBytes);
+    this.used = 0;
+    /** @type {Array<{ cost: number, grant: () => void }>} */
+    this.waiters = [];
+  }
+
+  /**
+   * @param {number} requestedBytes
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<() => void>} release callback
+   */
+  async acquire(requestedBytes, signal = undefined) {
+    signal?.throwIfAborted();
+    const cost = Math.min(this.maxBytes, Math.max(1, Math.floor(requestedBytes) || 1));
+
+    if (this.used === 0 || (this.waiters.length === 0 && this.used + cost <= this.maxBytes)) {
+      this.used += cost;
+    } else {
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          const idx = this.waiters.indexOf(waiter);
+          if (idx !== -1) this.waiters.splice(idx, 1);
+          reject(signal?.reason || new DOMException('Aborted', 'AbortError'));
+        };
+        const waiter = {
+          cost,
+          grant: () => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            resolve(undefined);
+          }
+        };
+        this.waiters.push(waiter);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.used = Math.max(0, this.used - cost);
+      while (this.waiters.length > 0) {
+        const next = this.waiters[0];
+        if (this.used > 0 && this.used + next.cost > this.maxBytes) break;
+        this.waiters.shift();
+        this.used += next.cost;
+        next.grant();
+      }
+    };
+  }
+}
+
 export class DownloadManager {
   /**
    * @param {import('./PluginRegistry.js').PluginRegistry} pluginRegistry
@@ -38,10 +108,19 @@ export class DownloadManager {
 
     /** @type {ReturnType<typeof setTimeout> | null} */
     this.badgeClearTimer = null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this._persistTimer = null;
+    this._lastProgressEmitAt = 0;
     this._restorePromise = null;
     this._reconcilePromise = null;
     this._stateWrites = Promise.resolve();
     this.stateWasRestored = false;
+  }
+
+  getBadgeColor(plugin = null) {
+    return (plugin && typeof plugin.theme?.accent === 'string' && plugin.theme.accent)
+      ? plugin.theme.accent
+      : '#6366f1';
   }
 
   async restoreState() {
@@ -68,12 +147,20 @@ export class DownloadManager {
   }
 
   persistState() {
+    if (this._persistTimer) {
+      clearTimeout(this._persistTimer);
+      this._persistTimer = null;
+    }
     const job = this.activeJob;
+    // Only unaccounted ledger entries are needed for restart reconciliation;
+    // omitting already-accounted IDs keeps storage writes O(active) instead of O(N²).
     const snapshot = job && DownloadJobModel.isActive(job)
       ? {
           job: { ...job },
           downloadIds: [...this.activeDownloadIds],
-          downloadLedger: [...this.downloadLedger].map(([id, entry]) => ({ id, ...entry }))
+          downloadLedger: [...this.downloadLedger]
+            .filter(([, entry]) => !entry.accounted)
+            .map(([id, entry]) => ({ id, ...entry }))
         }
       : null;
     this._stateWrites = this._stateWrites.then(() => snapshot
@@ -85,6 +172,24 @@ export class DownloadManager {
       this.logger.warn('Download state persistence failed:', error);
     });
     return this._stateWrites;
+  }
+
+  schedulePersistState() {
+    if (this._persistTimer) return;
+    this._persistTimer = setTimeout(() => {
+      this._persistTimer = null;
+      void this.persistState();
+    }, PERSIST_COALESCE_MS);
+  }
+
+  reportItemProgress(badgeText, badgeColor, force = false) {
+    const now = Date.now();
+    if (!force && (now - this._lastProgressEmitAt) < PROGRESS_THROTTLE_MS) {
+      return;
+    }
+    this._lastProgressEmitAt = now;
+    this.updateBadge(badgeText, badgeColor);
+    this.broadcastProgress();
   }
 
   accountDownload(downloadId, state) {
@@ -271,7 +376,8 @@ export class DownloadManager {
           }
         }
       }
-      this.persistState();
+      if (this.stateWasRestored) this.persistState();
+      else this.schedulePersistState();
     }
 
     const blobUrl = this.downloadBlobUrls.get(delta.id);
@@ -507,7 +613,7 @@ export class DownloadManager {
         } else {
           this.activeDownloadIds.add(downloadId);
           this.downloadLedger.set(downloadId, { state: 'in_progress', accounted: false });
-          this.persistState();
+          this.schedulePersistState();
           if (signal?.aborted) {
             // The browser already owns the URL. Keep its backing resource until
             // cancellation is confirmed by a terminal event or reconciliation.
@@ -537,10 +643,86 @@ export class DownloadManager {
     return this.downloadBlobUrl(createRes.objectUrl, targetFilename, signal);
   }
 
+  /**
+   * Triggers a blob: download via an <a download="..."> element in offscreen.html
+   * and captures its downloadId from chrome.downloads.onCreated. This populates
+   * Chromium's suggested_name BEFORE onDeterminingFilename fires so competing
+   * download managers (e.g. IDM) see the real filename instead of the blob UUID.
+   * Returns null if unavailable so downloadBlobUrl falls back to chrome.downloads.download.
+   * @param {string} objectUrl
+   * @param {string} targetFilename
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<number | null>}
+   */
+  triggerAnchorBlobDownload(objectUrl, targetFilename, signal = undefined) {
+    if (typeof chrome === 'undefined' || !chrome.downloads?.onCreated) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        signal?.throwIfAborted();
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      let settled = false;
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let timer = null;
+      const cleanup = () => {
+        chrome.downloads.onCreated.removeListener(onCreated);
+        signal?.removeEventListener('abort', onAbort);
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+      /** @param {number | null} value @param {any} [err] */
+      const settle = (value, err = null) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (err) reject(err);
+        else resolve(value);
+      };
+      const onAbort = () => settle(null, signal?.reason || new Error('Download cancelled'));
+      const onCreated = (item) => {
+        if (!item || (item.url !== objectUrl && item.finalUrl !== objectUrl)) return;
+        const downloadId = item.id;
+        this.activeDownloadIds.add(downloadId);
+        this.downloadLedger.set(downloadId, { state: 'in_progress', accounted: false });
+        this.schedulePersistState();
+        if (signal?.aborted) {
+          chrome.downloads.cancel(downloadId, () => {
+            if (chrome.runtime.lastError) this.logger.warn('Browser download cancellation failed');
+          });
+        }
+        settle(downloadId);
+      };
+
+      chrome.downloads.onCreated.addListener(onCreated);
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      const basename = DownloadManager.downloadedBasename(targetFilename) || 'download.bin';
+      ArchiveService.triggerAnchorDownload(objectUrl, basename).then((res) => {
+        if (settled) return;
+        if (!res?.ok) {
+          settle(null);
+          return;
+        }
+        timer = setTimeout(() => settle(null), 2000);
+      }).catch(() => {
+        settle(null);
+      });
+    });
+  }
+
   async downloadBlobUrl(objectUrl, targetFilename, signal = undefined) {
     this.pendingBlobUrls.add(objectUrl);
     try {
-      const downloadId = await this.downloadUrl(objectUrl, targetFilename, signal);
+      const anchorDownloadId = await this.triggerAnchorBlobDownload(objectUrl, targetFilename, signal);
+      const downloadId = anchorDownloadId != null
+        ? anchorDownloadId
+        : await this.downloadUrl(objectUrl, targetFilename, signal);
       this.downloadBlobUrls.set(downloadId, objectUrl);
       // Terminal events can precede the download() callback. Reconcile once the
       // URL is registered; startup recovery covers worker termination here.
@@ -561,10 +743,73 @@ export class DownloadManager {
     }
   }
 
+  /**
+   * Final basename of a browser-reported download path.
+   * @param {string} filePath
+   * @returns {string}
+   */
+  static downloadedBasename(filePath) {
+    return String(filePath || '').split(/[\\/]/).pop() || '';
+  }
+
+  /**
+   * True when the browser kept the requested name. Chrome's 'uniquify' conflict
+   * action appends " (n)" before the extension, which is not an override.
+   * @param {string} actualPath
+   * @param {string} expectedPath
+   * @returns {boolean}
+   */
+  static sameDownloadedName(actualPath, expectedPath) {
+    const actual = DownloadManager.downloadedBasename(actualPath).toLowerCase();
+    const expected = DownloadManager.downloadedBasename(expectedPath).toLowerCase();
+    if (!actual || !expected) return true;
+    if (actual === expected) return true;
+    return actual.replace(/ \(\d+\)(\.[^.]*)$/, '$1') === expected;
+  }
+
+  /**
+   * Flags the job when a competing download manager (e.g. IDM) overrode the
+   * requested filename. IDM wins onDeterminingFilename for blob: URLs and cannot
+   * read their contents, so it names the file after the opaque blob id (a UUID
+   * with no extension). Verification is the only way to surface that.
+   * @param {number} downloadId
+   * @param {string} expectedPath
+   * @param {any} job
+   * @param {string | void} [knownFilename='']
+   * @returns {Promise<void>}
+   */
+  async verifyDownloadedFilename(downloadId, expectedPath, job, knownFilename = '') {
+    // Fast-path: if the filename observed during completion already matches,
+    // skip an extra chrome.downloads.search round-trip. If it looks mismatched
+    // (e.g. an intermediate .crdownload or pre-rename path), always reconfirm
+    // with chrome.downloads.search after completion to avoid false positives.
+    if (typeof knownFilename === 'string' && knownFilename && DownloadManager.sameDownloadedName(knownFilename, expectedPath)) {
+      return;
+    }
+    if (typeof chrome === 'undefined' || !chrome.downloads?.search) return;
+    try {
+      const found = await new Promise((resolve) => {
+        chrome.downloads.search({ id: downloadId }, (items) => {
+          void chrome.runtime?.lastError;
+          resolve(items);
+        });
+      });
+      const actualPath = found?.[0]?.filename;
+      if (actualPath && !DownloadManager.sameDownloadedName(actualPath, expectedPath)) {
+        this.logger.warn(`Filename overridden by another download manager: "${actualPath}" (wanted "${expectedPath}")`);
+        if (job && this.activeJob === job) job.filenameOverridden = true;
+      }
+    } catch (searchErr) {
+      this.logger.warn('Filename verification failed:', searchErr);
+    }
+  }
+
   /** Wait for disk completion, including an event that preceded registration.
+   * Resolves with the browser-reported filename when available so callers avoid
+   * a second redundant chrome.downloads.search round-trip.
    * @param {number} downloadId
    * @param {AbortSignal} signal
-   * @returns {Promise<void>}
+   * @returns {Promise<string | void>}
    */
   waitForDownloadCompletion(downloadId, signal) {
     return new Promise((resolve, reject) => {
@@ -573,15 +818,19 @@ export class DownloadManager {
         reject(new Error('Download completion tracking unavailable'));
         return;
       }
+      let observedFilename = '';
       /** @param {any} [error] */
       const finish = (error = null) => {
         chrome.downloads.onChanged.removeListener(onChanged);
         signal.removeEventListener('abort', onAbort);
-        if (error) reject(error); else resolve();
+        if (error) reject(error); else resolve(observedFilename);
       };
       const onAbort = () => finish(signal.reason || new Error('Download cancelled'));
       const onChanged = (delta) => {
         if (delta.id !== downloadId) return;
+        if (typeof delta.filename?.current === 'string' && delta.filename.current) {
+          observedFilename = delta.filename.current;
+        }
         if (delta.state?.current === 'complete') {
           this.handleDownloadChanged(delta);
           finish();
@@ -597,7 +846,12 @@ export class DownloadManager {
         chrome.downloads.search({ id: downloadId }, (items) => {
           if (chrome.runtime.lastError || !items?.length) {
             finish(new Error('Cannot verify browser download'));
-          } else onChanged({ id: downloadId, state: { current: items[0].state } });
+          } else {
+            if (items[0].state === 'complete' && typeof items[0].filename === 'string' && items[0].filename) {
+              observedFilename = items[0].filename;
+            }
+            onChanged({ id: downloadId, state: { current: items[0].state } });
+          }
         });
       } catch (error) { finish(error); }
     });
@@ -639,11 +893,18 @@ export class DownloadManager {
     job.status = 'DOWNLOADING';
     this.persistState();
 
-    this.updateBadge(`0/${total}`);
+    const badgeColor = this.getBadgeColor(plugin);
+    this._lastProgressEmitAt = Date.now();
+    this.updateBadge(`0/${total}`, badgeColor);
     this.broadcastProgress();
 
-    // ponytail: one full payload at a time with dedup; incremental OPFS hashing if one file exceeds memory.
-    const concurrency = deduplicate ? 1 : 6;
+    // Memory-bounded concurrency: dedup runs up to 4 workers concurrently within
+    // a 24 MiB payload budget, with per-signature coordination so identical copies
+    // never race past dedup and a failed first copy never suppresses a retry.
+    const concurrency = deduplicate ? 4 : 6;
+    const byteBudget = new ByteBudgetSemaphore(IN_FLIGHT_BYTE_BUDGET);
+    /** @type {Map<string, Promise<void>>} */
+    const inFlightBySignature = new Map();
     const HISTORICAL_FLUSH_BATCH_SIZE = 25;
     /** @type {string[]} */
     const pendingHistoricalSignatures = [];
@@ -663,17 +924,31 @@ export class DownloadManager {
         let ok = false;
         let downloadId = null;
         let itemInterrupted = false;
+        /** @type {(() => void) | null} */
+        let releaseBudget = null;
+        /** @type {string | null} */
+        let claimedSig = null;
+        /** @type {(() => void) | null} */
+        let releaseSig = null;
+
         try {
           const targetFilename = this.resolveFilename(plugin, item, targetName, currentIndex);
+          const finishIndividualDownload = async (id) => {
+            const actualFilename = await this.waitForDownloadCompletion(id, signal);
+            await this.verifyDownloadedFilename(id, targetFilename, job, actualFilename);
+          };
           if (deduplicate) {
             let bytes = null;
             if (plugin && typeof plugin.resolveMedia === 'function') {
               const artifact = await plugin.resolveMedia(item, { signal });
               if (artifact && (artifact.kind === 'generated' || artifact.data)) {
                 bytes = await DownloadManager.toUint8Array(artifact.data);
+                if (bytes) releaseBudget = await byteBudget.acquire(bytes.byteLength, signal);
               } else if (artifact && artifact.kind === 'direct' && artifact.source?.url) {
                 const response = await fetch(artifact.source.url, { mode: 'cors', signal });
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const announced = Number(response.headers?.get?.('content-length') || 0);
+                releaseBudget = await byteBudget.acquire(announced > 0 ? announced : 2 * 1024 * 1024, signal);
                 bytes = new Uint8Array(await response.arrayBuffer());
               }
             } else {
@@ -681,23 +956,31 @@ export class DownloadManager {
               if (!directUrl) throw new Error('Item has no download URL');
               const response = await fetch(directUrl, { mode: 'cors', signal });
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
+              const announced = Number(response.headers?.get?.('content-length') || 0);
+              releaseBudget = await byteBudget.acquire(announced > 0 ? announced : 2 * 1024 * 1024, signal);
               bytes = new Uint8Array(await response.arrayBuffer());
             }
 
             signal.throwIfAborted();
             if (bytes) {
               const sig = await ArchiveService.getSignature(bytes);
+              while (inFlightBySignature.has(sig)) {
+                await inFlightBySignature.get(sig);
+                signal.throwIfAborted();
+              }
               if (sessionSignatures.has(sig) || (history && history.revision === StorageService.historyRevision && history.signatures.has(sig))) {
                 skippedDuplicates++;
                 if (job) {
                   job.skippedDuplicates = skippedDuplicates;
                 }
-                this.updateBadge(`${job.completed + skippedDuplicates}/${items.length}`);
-                this.broadcastProgress();
+                this.reportItemProgress(`${job.completed + skippedDuplicates}/${items.length}`, badgeColor);
                 continue;
               }
+              claimedSig = sig;
+              inFlightBySignature.set(sig, new Promise((r) => { releaseSig = r; }));
+
               downloadId = await this.downloadGeneratedBlob(bytes, targetFilename, signal);
-              await this.waitForDownloadCompletion(downloadId, signal);
+              await finishIndividualDownload(downloadId);
               sessionSignatures.add(sig);
               if (historicalDedup) {
                 pendingHistoricalSignatures.push(sig);
@@ -708,12 +991,12 @@ export class DownloadManager {
               ok = true;
             } else {
               downloadId = await this.downloadItem(plugin, item, targetFilename, signal);
-              await this.waitForDownloadCompletion(downloadId, signal);
+              await finishIndividualDownload(downloadId);
               ok = true;
             }
           } else {
             downloadId = await this.downloadItem(plugin, item, targetFilename, signal);
-            await this.waitForDownloadCompletion(downloadId, signal);
+            await finishIndividualDownload(downloadId);
             ok = true;
           }
         } catch (err) {
@@ -723,8 +1006,13 @@ export class DownloadManager {
             interrupted = true;
           }
           this.logger.warn(`Failed to download item ${item.id || currentIndex}:`, err);
+        } finally {
+          if (claimedSig) {
+            inFlightBySignature.delete(claimedSig);
+            releaseSig?.();
+          }
+          releaseBudget?.();
         }
-
 
         if (signal.aborted) return;
         // Each worker accounts for its item once, with no await between updates.
@@ -735,15 +1023,12 @@ export class DownloadManager {
             job.receiptDownloadId = downloadId;
           }
           job.updatedAt = Date.now();
-          this.updateBadge(`${completed + skippedDuplicates}/${total}`);
-          this.broadcastProgress();
+          this.reportItemProgress(`${completed + skippedDuplicates}/${total}`, badgeColor);
           if (downloadId != null) {
             this.accountDownload(downloadId, ok ? 'complete' : (itemInterrupted ? 'interrupted' : 'unknown'));
           }
-          this.persistState();
+          this.schedulePersistState();
         }
-
-        await new Promise((r) => setTimeout(r, 40));
       }
     };
 
@@ -824,7 +1109,9 @@ export class DownloadManager {
     job.status = 'DOWNLOADING_BLOBS';
     this.persistState();
 
-    this.updateBadge(`0/${items.length}`);
+    const badgeColor = this.getBadgeColor(plugin);
+    this._lastProgressEmitAt = Date.now();
+    this.updateBadge(`0/${items.length}`, badgeColor);
     this.broadcastProgress();
 
     let sessionId;
@@ -841,14 +1128,116 @@ export class DownloadManager {
       job.archiveSessionId = sessionId;
       this.persistState();
       signal.throwIfAborted();
-      // ponytail: one full payload at a time with dedup; incremental OPFS hashing if one file exceeds memory.
-      const concurrency = deduplicate ? 1 : 6;
+
+      // Bounded parallel network downloads:
+      // - Small/medium responses (<= 8 MiB) finish downloading outside withEntryLock
+      //   under a 24 MiB ByteBudgetSemaphore so all workers saturate network I/O in parallel.
+      // - Large/unknown streaming responses still stream directly into OPFS under the lock.
+      // - Deduplication runs up to 4 workers concurrently with per-signature coordination.
+      // - When a part reaches MAX_ZIP_BYTES (1 GiB) or MAX_ZIP_ENTRIES, the current part
+      //   is finalized & downloaded as _partN.zip, OPFS space is reclaimed, and a fresh
+      //   part ZIP is opened automatically so large selections never abort with FAILED_SIZE.
+      const concurrency = deduplicate ? 4 : 6;
+      const byteBudget = new ByteBudgetSemaphore(IN_FLIGHT_BYTE_BUDGET);
+      /** @type {Map<string, Promise<void>>} */
+      const inFlightBySignature = new Map();
       let index = 0;
       let sizeLimitHit = false;
       /** @type {string | null} */
       let fatalStorageReason = null;
       /** @type {Set<string>} */
       const usedArchivePaths = new Set();
+
+      const zipBaseName = zipFilename.replace(/\.zip$/i, '');
+      let partNumber = 1;
+      let partEntries = 0;
+      let partsDownloaded = 0;
+      let isMultiPart = false;
+      /** @type {Promise<void>} */
+      let partLock = Promise.resolve();
+
+      const withPartLock = async (fn) => {
+        const prev = partLock;
+        let release = () => {};
+        partLock = new Promise((resolve) => { release = resolve; });
+        await prev;
+        try {
+          return await fn();
+        } finally {
+          release();
+        }
+      };
+
+      const getPartZipFilename = (num, multi) => (multi ? `${zipBaseName}_part${num}.zip` : zipFilename);
+
+      const rotateZipPart = async () => {
+        isMultiPart = true;
+        const partFilename = getPartZipFilename(partNumber, true);
+        if (job) {
+          job.status = 'PACKAGING_ZIP';
+          this.broadcastProgress();
+        }
+        const finish = await ArchiveService.finish(partFilename, false, sessionId);
+        if (signal.aborted) {
+          if (finish?.objectUrl) {
+            await ArchiveService.revokeBlobUrls([finish.objectUrl]).catch((error) => this.logger.warn('Temporary ZIP cleanup failed:', error));
+          }
+          return;
+        }
+        if (!finish || !finish.ok || !finish.objectUrl) {
+          throw Object.assign(new Error(finish?.reason || 'ZIP packaging failed'), { code: finish?.reason || 'zip_failed' });
+        }
+        const partDownloadId = await this.downloadBlobUrl(finish.objectUrl, partFilename, signal);
+        if (job) {
+          job.receiptDownloadId = partDownloadId;
+        }
+        // This completed part is now owned by the browser download; clear sessionId
+        // so the outer finally block cannot abort an already-published archive.
+        sessionId = null;
+        if (job) job.archiveSessionId = null;
+        const actualPartFilename = await this.waitForDownloadCompletion(partDownloadId, signal);
+        await this.verifyDownloadedFilename(partDownloadId, partFilename, job, actualPartFilename);
+        partsDownloaded++;
+
+        signal.throwIfAborted();
+        const nextBegin = await ArchiveService.begin();
+        if (!nextBegin?.ok) {
+          const reason = nextBegin?.reason || 'opfs_unavailable';
+          if (reason === 'opfs_quota_exceeded' || reason === 'opfs_unavailable') {
+            fatalStorageReason = reason;
+          }
+          throw Object.assign(new Error(`Offscreen ZIP packaging unavailable: ${reason}`), { code: reason });
+        }
+        sessionId = nextBegin.sessionId;
+        partNumber++;
+        partEntries = 0;
+        usedArchivePaths.clear();
+        if (job) {
+          job.archiveSessionId = sessionId;
+          job.status = 'DOWNLOADING_BLOBS';
+          this.schedulePersistState();
+          this.broadcastProgress();
+        }
+      };
+
+      const readResponseForZip = async (response) => {
+        const announced = Number(response.headers?.get?.('content-length') || 0);
+        const hasStream = Boolean(response.body && typeof response.body.getReader === 'function');
+        const shouldBuffer = deduplicate
+          || !hasStream
+          || (announced > 0 && announced <= ZIP_BUFFER_THRESHOLD_BYTES);
+        if (shouldBuffer) {
+          const release = await byteBudget.acquire(announced > 0 ? announced : 2 * 1024 * 1024, signal);
+          try {
+            const buf = await response.arrayBuffer();
+            return { dataPayload: buf, streamSource: null, bytesForSignature: deduplicate ? new Uint8Array(buf) : null, release };
+          } catch (err) {
+            release();
+            throw err;
+          }
+        }
+        return { dataPayload: null, streamSource: response, bytesForSignature: null, release: null };
+      };
 
       const worker = async () => {
         while (index < items.length) {
@@ -859,10 +1248,19 @@ export class DownloadManager {
           const item = items[currentIndex];
 
           let ok = false;
+          /** @type {(() => void) | null} */
+          let releaseBudget = null;
+          /** @type {string | null} */
+          let claimedSig = null;
+          /** @type {(() => void) | null} */
+          let releaseSig = null;
+
           try {
             const rawArchivePath = this.resolveArchivePath(plugin, item, targetName, currentIndex);
             let dataPayload = null;
             let streamSource = null;
+            /** @type {string | null} */
+            let directSourceUrl = null;
             let bytesForSignature = null;
             let signature = null;
 
@@ -872,55 +1270,105 @@ export class DownloadManager {
                 dataPayload = artifact.data;
                 if (deduplicate) {
                   bytesForSignature = await DownloadManager.toUint8Array(artifact.data);
+                  if (bytesForSignature) {
+                    releaseBudget = await byteBudget.acquire(bytesForSignature.byteLength, signal);
+                  }
                 }
               } else if (artifact && artifact.kind === 'direct' && artifact.source?.url) {
-                const response = await fetch(artifact.source.url, { mode: 'cors', signal });
+                directSourceUrl = artifact.source.url;
+                const response = await fetch(directSourceUrl, { mode: 'cors', signal });
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                if (deduplicate) {
-                  dataPayload = await response.arrayBuffer();
-                  bytesForSignature = new Uint8Array(dataPayload);
-                } else {
-                  streamSource = response;
-                }
+                const loaded = await readResponseForZip(response);
+                dataPayload = loaded.dataPayload;
+                streamSource = loaded.streamSource;
+                bytesForSignature = loaded.bytesForSignature;
+                releaseBudget = loaded.release;
               } else {
                 throw new Error(`Unsupported artifact kind: ${artifact?.kind || 'unknown'}`);
               }
             } else {
               const directUrl = item.downloadUrl || item.url;
               if (!directUrl) throw new Error('Item has no download URL');
+              directSourceUrl = directUrl;
               const response = await fetch(directUrl, { mode: 'cors', signal });
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
-              if (deduplicate) {
-                dataPayload = await response.arrayBuffer();
-                bytesForSignature = new Uint8Array(dataPayload);
-              } else {
-                streamSource = response;
-              }
+              const loaded = await readResponseForZip(response);
+              dataPayload = loaded.dataPayload;
+              streamSource = loaded.streamSource;
+              bytesForSignature = loaded.bytesForSignature;
+              releaseBudget = loaded.release;
             }
 
             signal.throwIfAborted();
             if (deduplicate && bytesForSignature) {
               const sig = await ArchiveService.getSignature(bytesForSignature);
+              while (inFlightBySignature.has(sig)) {
+                await inFlightBySignature.get(sig);
+                signal.throwIfAborted();
+              }
               if (sessionSignatures.has(sig) || (history && history.revision === StorageService.historyRevision && history.signatures.has(sig))) {
                 skippedDuplicates++;
                 if (job) {
                   job.skippedDuplicates = skippedDuplicates;
                 }
-                this.updateBadge(`${job.completed + skippedDuplicates}/${items.length}`);
-                this.broadcastProgress();
+                this.reportItemProgress(`${job.completed + skippedDuplicates}/${items.length}`, badgeColor);
                 continue;
               }
+              claimedSig = sig;
+              inFlightBySignature.set(sig, new Promise((r) => { releaseSig = r; }));
               signature = sig;
             }
 
             if (streamSource || dataPayload) {
-              const zipPath = DownloadManager.uniquifyArchivePath(rawArchivePath, usedArchivePaths);
-              const addRes = await ArchiveService.addFileStream(zipPath, streamSource || dataPayload, signal, sessionId);
+              const addRes = await withPartLock(async () => {
+                if (sizeLimitHit || fatalStorageReason || signal.aborted) {
+                  return { ok: false, reason: sizeLimitHit ? 'size_limit' : (fatalStorageReason || 'cancelled') };
+                }
+
+                let zipPath = DownloadManager.uniquifyArchivePath(rawArchivePath, usedArchivePaths);
+                let res = await ArchiveService.addFileStream(zipPath, streamSource || dataPayload, signal, sessionId);
+
+                // If this part reached the 1 GiB / entry limit and already holds entries,
+                // flush it as _partN.zip, open a fresh part, and retry this item.
+                if ((!res || !res.ok) && (res?.reason === 'size_limit' || res?.reason === 'entry_limit')) {
+                  usedArchivePaths.delete(zipPath);
+                  if (partEntries > 0) {
+                    await rotateZipPart();
+                    if (signal.aborted) return { ok: false, reason: 'cancelled' };
+
+                    // Re-fetch if the original source was a consumed network stream.
+                    let retrySource = dataPayload;
+                    if (!retrySource && directSourceUrl) {
+                      const retryResponse = await fetch(directSourceUrl, { mode: 'cors', signal });
+                      if (!retryResponse.ok) throw new Error(`HTTP ${retryResponse.status}`);
+                      retrySource = retryResponse;
+                    }
+                    if (!retrySource) {
+                      throw new Error('Unable to retry streamed item after ZIP rotation');
+                    }
+                    zipPath = DownloadManager.uniquifyArchivePath(rawArchivePath, usedArchivePaths);
+                    res = await ArchiveService.addFileStream(zipPath, retrySource, signal, sessionId);
+                  }
+                }
+
+                if (!res || !res.ok) {
+                  usedArchivePaths.delete(zipPath);
+                  return res;
+                }
+
+                partEntries++;
+                return res;
+              });
+
               if (!addRes || !addRes.ok) {
-                usedArchivePaths.delete(zipPath);
-                if (addRes && addRes.reason === 'size_limit') {
-                  sizeLimitHit = true;
-                  break;
+                if (addRes && (addRes.reason === 'size_limit' || addRes.reason === 'entry_limit')) {
+                  if (partsDownloaded === 0) {
+                    sizeLimitHit = true;
+                    break;
+                  }
+                  // Earlier parts already succeeded; log and skip this single oversized file.
+                  this.logger.warn(`Skipping single oversized item ${item.id || currentIndex} (exceeds 1 GiB ZIP part limit)`);
+                  throw new Error(addRes.reason);
                 }
                 if (addRes && (addRes.reason === 'opfs_quota_exceeded' || addRes.reason === 'opfs_unavailable')) {
                   fatalStorageReason = addRes.reason;
@@ -937,16 +1385,24 @@ export class DownloadManager {
             }
           } catch (err) {
             if (signal.aborted) return;
+            if (err?.code === 'opfs_quota_exceeded' || err?.code === 'opfs_unavailable') {
+              fatalStorageReason = err.code;
+              break;
+            }
             this.logger.warn(`Failed to fetch media blob ${item.id || currentIndex}:`, err);
+          } finally {
+            if (claimedSig) {
+              inFlightBySignature.delete(claimedSig);
+              releaseSig?.();
+            }
+            releaseBudget?.();
           }
-
 
           if (job) {
             if (ok) job.completed++; else job.failed++;
             const completed = job.completed;
             job.updatedAt = Date.now();
-            this.updateBadge(`${completed + skippedDuplicates}/${items.length}`);
-            this.broadcastProgress();
+            this.reportItemProgress(`${completed + skippedDuplicates}/${items.length}`, badgeColor);
           }
 
         }
@@ -985,7 +1441,29 @@ export class DownloadManager {
         this.broadcastProgress();
         return;
       }
-      const finish = await ArchiveService.finish(zipFilename, sizeLimitHit, sessionId);
+
+      // If previous parts were already downloaded and the trailing fresh part has no entries
+      // (e.g., remaining items were duplicates or failed), discard only the empty trailing session.
+      if (!sizeLimitHit && partEntries === 0 && partsDownloaded > 0) {
+        if (sessionId) {
+          await ArchiveService.abort(sessionId).catch(() => {});
+          sessionId = null;
+        }
+        if (historicalDedup && newHistoricalSignatures.length > 0) {
+          await StorageService.addHistoricalSignatures(newHistoricalSignatures, historyRevision);
+        }
+        if (!signal.aborted && this.activeJob === job) {
+          job.status = 'COMPLETED';
+          await this.persistState();
+          this.updateBadge('✓', '#4BB543');
+          this.scheduleBadgeClear(job);
+          this.broadcastProgress();
+        }
+        return;
+      }
+
+      const finalZipFilename = getPartZipFilename(partNumber, isMultiPart);
+      const finish = await ArchiveService.finish(finalZipFilename, sizeLimitHit, sessionId);
 
       if (signal.aborted) {
         if (finish?.objectUrl) {
@@ -1015,12 +1493,12 @@ export class DownloadManager {
         throw new Error(finish?.reason || 'ZIP packaging failed');
       }
 
-      const zipDownloadId = await this.downloadBlobUrl(finish.objectUrl, zipFilename, signal);
+      const zipDownloadId = await this.downloadBlobUrl(finish.objectUrl, finalZipFilename, signal);
       if (job) {
         job.receiptDownloadId = zipDownloadId;
       }
       handedOff = true;
-      await this.waitForDownloadCompletion(zipDownloadId, signal);
+      const actualZipFilename = await this.waitForDownloadCompletion(zipDownloadId, signal);
 
       if (historicalDedup && newHistoricalSignatures.length > 0) {
         await StorageService.addHistoricalSignatures(newHistoricalSignatures, historyRevision);
@@ -1029,26 +1507,7 @@ export class DownloadManager {
       // Verify the final on-disk name immediately after download completion.
       // A competing download manager (IDM) wins onDeterminingFilename before the
       // file finishes writing, so no delayed MV3 timer is needed.
-      if (typeof chrome !== 'undefined' && chrome.downloads?.search) {
-        try {
-          const found = await new Promise((resolve) => {
-            chrome.downloads.search({ id: zipDownloadId }, (items) => {
-              void chrome.runtime?.lastError;
-              resolve(items);
-            });
-          });
-          const item = found?.[0];
-          const expectedBase = zipFilename.split('/').pop();
-          if (item?.filename && expectedBase && !item.filename.endsWith(expectedBase)) {
-            this.logger.warn(`ZIP filename overridden by another download manager: "${item.filename}" (wanted "${zipFilename}")`);
-            if (job && this.activeJob === job) {
-              job.filenameOverridden = true;
-            }
-          }
-        } catch (searchErr) {
-          this.logger.warn('ZIP filename verification failed:', searchErr);
-        }
-      }
+      await this.verifyDownloadedFilename(zipDownloadId, finalZipFilename, job, actualZipFilename);
 
       if (!signal.aborted && this.activeJob === job) {
         job.status = 'COMPLETED';
