@@ -227,6 +227,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           id: plugin.id,
           displayName: plugin.displayName || plugin.id,
           themeClass: plugin.themeClass || '',
+          theme: plugin.theme || null,
           version: plugin.version,
           mainWorldScript: plugin.mainWorldScript || null,
           mediaHostSuffixes: Array.isArray(plugin.mediaHostSuffixes) ? [...plugin.mediaHostSuffixes] : [],

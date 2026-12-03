@@ -6,11 +6,13 @@
  */
 import { InstagramDetector, IG_NON_PROFILE_ROUTES } from './InstagramDetector.js';
 import { InstagramNormalizer } from './InstagramNormalizer.js';
+import { INSTAGRAM_THEME } from './InstagramTheme.js';
 import { MetaCdn } from '../meta-shared/MetaCdn.js';
 
 export const INSTAGRAM_UI_CONFIG = {
   id: 'instagram',
   label: 'Instagram',
+  theme: INSTAGRAM_THEME,
   fabThemeClass: '',
   modalThemeClass: '',
   chipClass: '',

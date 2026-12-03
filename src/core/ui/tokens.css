@@ -1,0 +1,220 @@
+/**
+ * Social Media Downloader — Darkroom Studio Design Tokens
+ * Shared across Popup (:root) and In-Page Shadow DOM (:host).
+ * Platform-agnostic: plugins inject their calibrated accent palette via CSS custom properties.
+ */
+
+:root,
+:host {
+  color-scheme: dark;
+
+  /* Typography */
+  --smd-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+  --smd-text-lg: 15px;
+  --smd-text-md: 13px;
+  --smd-text-sm: 11.5px;
+
+  /* Radii */
+  --smd-radius-sm: 5px;
+  --smd-radius-md: 8px;
+  --smd-radius-lg: 12px;
+  --smd-radius-pill: 9999px;
+
+  /* Motion */
+  --smd-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --smd-duration-fast: 150ms;
+  --smd-duration-normal: 200ms;
+
+  /* Default SMD Brand Palette (overridden at runtime by active plugin theme) */
+  --smd-accent-dark: #6366f1;
+  --smd-accent-light: #4f46e5;
+  --smd-accent-text-dark: #818cf8;
+  --smd-accent-text-light: #4338ca;
+  --smd-accent-fg: #ffffff;
+  --smd-accent-hairline: linear-gradient(90deg, #e1306c, #1d6ef2, #e8480c);
+
+  /* Active Accent Tokens (Darkroom default) */
+  --smd-accent: var(--smd-accent-dark);
+  --smd-accent-text: var(--smd-accent-text-dark);
+  --smd-accent-hover: color-mix(in oklab, var(--smd-accent) 86%, white);
+  --smd-accent-active: color-mix(in oklab, var(--smd-accent) 82%, black);
+  --smd-accent-soft: color-mix(in oklab, var(--smd-accent) 14%, transparent);
+  --smd-accent-border: color-mix(in oklab, var(--smd-accent) 36%, transparent);
+  --smd-accent-glow: color-mix(in oklab, var(--smd-accent) 9%, transparent);
+
+  /* Darkroom Studio Surfaces (Dark default) */
+  --smd-bg-canvas: #0c0d10;
+  --smd-bg-surface: #13151a;
+  --smd-bg-elevated: #1c2028;
+  --smd-bg-hover: #242934;
+  --smd-bg-sunken: #090a0d;
+
+  --smd-border: rgba(255, 255, 255, 0.08);
+  --smd-border-strong: rgba(255, 255, 255, 0.16);
+  --smd-specular: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+
+  --smd-text-primary: #f2f3f5;
+  --smd-text-secondary: #a6abb7;
+  --smd-text-muted: #848b99;
+
+  /* Neutral Studio CTA (Scan All) — high contrast without competing with site accent */
+  --smd-studio-cta-bg: #eef0f4;
+  --smd-studio-cta-hover: #ffffff;
+  --smd-studio-cta-fg: #0c0d10;
+
+  /* Floating Launcher Surface */
+  --smd-fab-bg: rgba(15, 17, 22, 0.90);
+  --smd-fab-shadow: 0 8px 24px rgba(0, 0, 0, 0.50), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --smd-modal-backdrop: rgba(6, 7, 10, 0.78);
+  --smd-modal-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.06);
+
+  /* Semantic Status (Strictly for completion/error states — never competing CTAs) */
+  --smd-status-success: #22c55e;
+  --smd-status-success-text: #4ade80;
+  --smd-status-danger: #ef4444;
+  --smd-status-danger-bg: rgba(239, 68, 68, 0.12);
+  --smd-status-danger-border: rgba(239, 68, 68, 0.38);
+  --smd-status-danger-text: #fca5a5;
+
+  /* Scrollbars */
+  --smd-scrollbar-track: #0c0d10;
+  --smd-scrollbar-thumb: #3a404f;
+  scrollbar-color: var(--smd-scrollbar-thumb) var(--smd-scrollbar-track);
+  accent-color: var(--smd-accent);
+}
+
+/* Studio Lightbox Mode (explicit toggle) */
+:root[data-color-scheme="light"],
+:host([data-color-scheme="light"]) {
+  color-scheme: light;
+
+  --smd-accent: var(--smd-accent-light);
+  --smd-accent-text: var(--smd-accent-text-light);
+  --smd-accent-hover: color-mix(in oklab, var(--smd-accent) 88%, black);
+  --smd-accent-active: color-mix(in oklab, var(--smd-accent) 78%, black);
+  --smd-accent-soft: color-mix(in oklab, var(--smd-accent) 10%, transparent);
+  --smd-accent-border: color-mix(in oklab, var(--smd-accent) 32%, transparent);
+  --smd-accent-glow: color-mix(in oklab, var(--smd-accent) 7%, transparent);
+
+  --smd-bg-canvas: #f5f6f8;
+  --smd-bg-surface: #ffffff;
+  --smd-bg-elevated: #eef0f4;
+  --smd-bg-hover: #e3e7ef;
+  --smd-bg-sunken: #e8ebf1;
+
+  --smd-border: rgba(15, 23, 42, 0.10);
+  --smd-border-strong: rgba(15, 23, 42, 0.20);
+  --smd-specular: inset 0 1px 0 rgba(255, 255, 255, 0.80);
+
+  --smd-text-primary: #111318;
+  --smd-text-secondary: #4a5160;
+  --smd-text-muted: #5f6675;
+
+  --smd-studio-cta-bg: #14171f;
+  --smd-studio-cta-hover: #222735;
+  --smd-studio-cta-fg: #ffffff;
+
+  --smd-fab-bg: rgba(255, 255, 255, 0.94);
+  --smd-fab-shadow: 0 8px 24px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.10);
+  --smd-modal-backdrop: rgba(15, 23, 42, 0.56);
+  --smd-modal-shadow: 0 24px 64px rgba(15, 23, 42, 0.26), 0 0 0 1px rgba(15, 23, 42, 0.08);
+
+  --smd-status-success: #16a34a;
+  --smd-status-success-text: #15803d;
+  --smd-status-danger: #dc2626;
+  --smd-status-danger-bg: rgba(220, 38, 38, 0.08);
+  --smd-status-danger-border: rgba(220, 38, 38, 0.30);
+  --smd-status-danger-text: #b91c1c;
+
+  --smd-scrollbar-track: #eef0f4;
+  --smd-scrollbar-thumb: #9aa2b1;
+}
+
+/* Optional system-following scheme */
+@media (prefers-color-scheme: light) {
+  :root[data-color-scheme="system"],
+  :host([data-color-scheme="system"]) {
+    color-scheme: light;
+
+    --smd-accent: var(--smd-accent-light);
+    --smd-accent-text: var(--smd-accent-text-light);
+    --smd-accent-hover: color-mix(in oklab, var(--smd-accent) 88%, black);
+    --smd-accent-active: color-mix(in oklab, var(--smd-accent) 78%, black);
+    --smd-accent-soft: color-mix(in oklab, var(--smd-accent) 10%, transparent);
+    --smd-accent-border: color-mix(in oklab, var(--smd-accent) 32%, transparent);
+    --smd-accent-glow: color-mix(in oklab, var(--smd-accent) 7%, transparent);
+
+    --smd-bg-canvas: #f5f6f8;
+    --smd-bg-surface: #ffffff;
+    --smd-bg-elevated: #eef0f4;
+    --smd-bg-hover: #e3e7ef;
+    --smd-bg-sunken: #e8ebf1;
+
+    --smd-border: rgba(15, 23, 42, 0.10);
+    --smd-border-strong: rgba(15, 23, 42, 0.20);
+    --smd-specular: inset 0 1px 0 rgba(255, 255, 255, 0.80);
+
+    --smd-text-primary: #111318;
+    --smd-text-secondary: #4a5160;
+    --smd-text-muted: #5f6675;
+
+    --smd-studio-cta-bg: #14171f;
+    --smd-studio-cta-hover: #222735;
+    --smd-studio-cta-fg: #ffffff;
+
+    --smd-fab-bg: rgba(255, 255, 255, 0.94);
+    --smd-fab-shadow: 0 8px 24px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.10);
+    --smd-modal-backdrop: rgba(15, 23, 42, 0.56);
+    --smd-modal-shadow: 0 24px 64px rgba(15, 23, 42, 0.26), 0 0 0 1px rgba(15, 23, 42, 0.08);
+
+    --smd-status-success: #16a34a;
+    --smd-status-success-text: #15803d;
+    --smd-status-danger: #dc2626;
+    --smd-status-danger-bg: rgba(220, 38, 38, 0.08);
+    --smd-status-danger-border: rgba(220, 38, 38, 0.30);
+    --smd-status-danger-text: #b91c1c;
+
+    --smd-scrollbar-track: #eef0f4;
+    --smd-scrollbar-thumb: #9aa2b1;
+  }
+}
+
+/* Progressive enhancement: dynamic WCAG contrast on solid accent controls */
+@supports (color: contrast-color(red)) {
+  :root,
+  :host {
+    --smd-accent-fg: contrast-color(var(--smd-accent));
+  }
+}
+
+/* Windows Forced Colors (High Contrast) support */
+@media (forced-colors: active) {
+  :root,
+  :host {
+    --smd-bg-canvas: Canvas;
+    --smd-bg-surface: Canvas;
+    --smd-bg-elevated: ButtonFace;
+    --smd-bg-hover: ButtonFace;
+    --smd-bg-sunken: Canvas;
+    --smd-border: CanvasText;
+    --smd-border-strong: CanvasText;
+    --smd-text-primary: CanvasText;
+    --smd-text-secondary: CanvasText;
+    --smd-text-muted: GrayText;
+    --smd-accent: Highlight;
+    --smd-accent-text: LinkText;
+    --smd-accent-fg: HighlightText;
+    --smd-accent-border: Highlight;
+    --smd-studio-cta-bg: ButtonFace;
+    --smd-studio-cta-fg: ButtonText;
+    --smd-specular: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  :host {
+    --smd-duration-fast: 0.01ms;
+    --smd-duration-normal: 0.01ms;
+  }
+}

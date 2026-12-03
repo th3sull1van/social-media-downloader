@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "قم بتنزيل الصور ومقاطع الفيديو والقصص ومقاطع DASH والألبومات والملفات الشخصية من Instagram وFacebook وReddit بأعلى جودة."
   },
-  "highResSubtitle": {
-    "message": "تنزيل بأعلى دقة"
-  },
   "noticeUnrecognized": {
     "message": "الصفحة غير معروفة"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "جارٍ التحميل..."
+  },
+  "toggleTheme": {
+    "message": "تبديل المظهر الفاتح/الداكن"
+  },
+  "expandPopup": {
+    "message": "توسيع أو تصغير النافذة المنبثقة"
+  },
+  "openFullView": {
+    "message": "فتح العرض الموسع في الصفحة"
   }
 }

@@ -135,7 +135,6 @@ export function createMediaGrid({
         const placeholder = doc.createElement('div');
         placeholder.className = 'smd-video-placeholder';
         placeholder.setAttribute('aria-hidden', 'true');
-        placeholder.textContent = '\u25b6';
         record.card.insertBefore(placeholder, record.card.firstChild);
         record.placeholder = placeholder;
       }

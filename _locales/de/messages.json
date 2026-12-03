@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Laden Sie Fotos, Videos, Reels, Stories, DASH-Videos mit Audio und Profile von Instagram, Facebook und Reddit in Originalqualität herunter."
   },
-  "highResSubtitle": {
-    "message": "Download in Maximaler Auflösung"
-  },
   "noticeUnrecognized": {
     "message": "Seite nicht erkannt"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "Wird geladen..."
+  },
+  "toggleTheme": {
+    "message": "Helles/dunkles Design umschalten"
+  },
+  "expandPopup": {
+    "message": "Popup erweitern oder verkleinern"
+  },
+  "openFullView": {
+    "message": "Vollansicht auf der Seite öffnen"
   }
 }

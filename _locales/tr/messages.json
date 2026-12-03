@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Instagram, Facebook ve Reddit'ten fotoğrafları, videoları, reels'leri, hikayeleri, DASH videolarını ve profilleri orijinal maksimum çözünürlükte indirin."
   },
-  "highResSubtitle": {
-    "message": "Maksimum Çözünürlükte İndirme"
-  },
   "noticeUnrecognized": {
     "message": "Sayfa tanınmadı"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "Yükleniyor..."
+  },
+  "toggleTheme": {
+    "message": "Açık/koyu temayı değiştir"
+  },
+  "expandPopup": {
+    "message": "Açılır pencereyi genişlet veya daralt"
+  },
+  "openFullView": {
+    "message": "Sayfada tam görünümü aç"
   }
 }

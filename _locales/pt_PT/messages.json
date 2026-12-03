@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Descarregue fotografias, vídeos, reels, stories, destaques, vídeos DASH com áudio, galerias e perfis do Instagram, Facebook e Reddit na máxima resolução original."
   },
-  "highResSubtitle": {
-    "message": "Descarga em Resolução Máxima"
-  },
   "noticeUnrecognized": {
     "message": "Página não reconhecida"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "A carregar..."
+  },
+  "toggleTheme": {
+    "message": "Alternar tema claro/escuro"
+  },
+  "expandPopup": {
+    "message": "Expandir ou recolher popup"
+  },
+  "openFullView": {
+    "message": "Abrir visualização completa na página"
   }
 }

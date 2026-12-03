@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Unduh foto, video, reel, cerita, video DASH dengan audio, galeri, dan profil dari Instagram, Facebook, dan Reddit dalam resolusi asli maksimum."
   },
-  "highResSubtitle": {
-    "message": "Unduh Resolusi Maksimum"
-  },
   "noticeUnrecognized": {
     "message": "Halaman tidak dikenali"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "Memuat..."
+  },
+  "toggleTheme": {
+    "message": "Ganti tema terang/gelap"
+  },
+  "expandPopup": {
+    "message": "Perluas atau ciutkan popup"
+  },
+  "openFullView": {
+    "message": "Buka tampilan penuh di halaman"
   }
 }

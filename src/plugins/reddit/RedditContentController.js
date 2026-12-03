@@ -7,10 +7,12 @@
 import { RedditDetector } from './RedditDetector.js';
 import { RedditScanner } from './RedditScanner.js';
 import { RedditNormalizer } from './RedditNormalizer.js';
+import { REDDIT_THEME } from './RedditTheme.js';
 
 export const REDDIT_UI_CONFIG = {
   id: 'reddit',
   label: 'Reddit',
+  theme: REDDIT_THEME,
   fabThemeClass: 'smd-fab-reddit',
   modalThemeClass: 'smd-reddit-theme',
   chipClass: 'smd-chip-reddit',

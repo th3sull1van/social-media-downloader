@@ -7,12 +7,14 @@
  */
 import { FacebookDetector, FB_GENERIC_ROUTES } from './FacebookDetector.js';
 import { FacebookNormalizer } from './FacebookNormalizer.js';
+import { FACEBOOK_THEME } from './FacebookTheme.js';
 import { MetaCdn } from '../meta-shared/MetaCdn.js';
 import { MetaNode } from '../meta-shared/MetaNode.js';
 
 export const FACEBOOK_UI_CONFIG = {
   id: 'facebook',
   label: 'Facebook',
+  theme: FACEBOOK_THEME,
   fabThemeClass: 'smd-fab-fb',
   modalThemeClass: 'smd-fb-theme',
   chipClass: 'smd-chip-fb',
@@ -23,7 +25,12 @@ export const FACEBOOK_UI_CONFIG = {
   filterTabs: [
     { id: 'all', labelKey: 'tabAll' },
     { id: 'image', labelKey: 'tabPhotos' }
-  ]
+  ],
+  shouldShowFloatingWidget: (state, env) => {
+    if (state?.targetType === 'post') return true;
+    const pathname = String(env?.location?.pathname || env?.window?.location?.pathname || '');
+    return /\/(?:photo(?:\.php)?|posts|permalink\.php|reel)(?:\/|$)/i.test(pathname);
+  }
 };
 
 /**

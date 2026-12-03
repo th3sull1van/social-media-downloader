@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Instagram, Facebook மற்றும் Reddit இலிருந்து புகைப்படங்கள், வீடியோக்கள், கதைகள், DASH வீடியோக்கள் மற்றும் சுயவிவரங்களை அசல் அதிகபட்ச தெளிவுத்திறனில் பதிவிறக்கவும்."
   },
-  "highResSubtitle": {
-    "message": "அதிகபட்ச தெளிவுத்திறன் பதிவிறக்கம்"
-  },
   "noticeUnrecognized": {
     "message": "அறியப்படாத பக்கம்"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "ஏற்றுகிறது..."
+  },
+  "toggleTheme": {
+    "message": "ஒளி/இருள் தீம் மாற்று"
+  },
+  "expandPopup": {
+    "message": "பாப்அப்பை விரிவாக்கு அல்லது சுருக்கு"
+  },
+  "openFullView": {
+    "message": "பக்கத்தில் முழுக் காட்சியைத் திற"
   }
 }

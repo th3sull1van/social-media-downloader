@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Download photos, videos, reels, stories, highlights, DASH videos (with audio), galleries, and profiles from Instagram, Facebook, and Reddit in original maximum resolution."
   },
-  "highResSubtitle": {
-    "message": "Maximum Resolution Download"
-  },
   "noticeUnrecognized": {
     "message": "Page not recognized"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "Loading..."
+  },
+  "toggleTheme": {
+    "message": "Toggle light/dark theme"
+  },
+  "expandPopup": {
+    "message": "Expand or collapse popup"
+  },
+  "openFullView": {
+    "message": "Open full view on page"
   }
 }

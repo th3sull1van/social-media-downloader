@@ -90,26 +90,31 @@ export class StorageService {
 
   /**
    * Loads user settings from 'core.settings'.
-   * @returns {Promise<{ deduplicate: boolean, historicalDedup: boolean, defaultFormat: 'individual' | 'zip' }>}
+   * @returns {Promise<{ deduplicate: boolean, historicalDedup: boolean, defaultFormat: 'individual' | 'zip', colorScheme: 'dark' | 'light' | 'system', popupExpanded: boolean }>}
    */
   static async getSettings() {
-    const defaultSettings = /** @type {{ deduplicate: boolean, historicalDedup: boolean, defaultFormat: 'individual' | 'zip' }} */ ({
+    const defaultSettings = /** @type {{ deduplicate: boolean, historicalDedup: boolean, defaultFormat: 'individual' | 'zip', colorScheme: 'dark' | 'light' | 'system', popupExpanded: boolean }} */ ({
       deduplicate: false,
       historicalDedup: false,
-      defaultFormat: 'individual'
+      defaultFormat: 'individual',
+      colorScheme: 'dark',
+      popupExpanded: false
     });
     const saved = await StorageService.get('core.settings', defaultSettings);
     const merged = { ...defaultSettings, ...(saved && typeof saved === 'object' ? saved : {}) };
+    const colorScheme = merged.colorScheme === 'light' || merged.colorScheme === 'system' ? merged.colorScheme : 'dark';
     return {
       deduplicate: Boolean(merged.deduplicate),
       historicalDedup: Boolean(merged.deduplicate && merged.historicalDedup),
-      defaultFormat: merged.defaultFormat === 'zip' ? 'zip' : 'individual'
+      defaultFormat: merged.defaultFormat === 'zip' ? 'zip' : 'individual',
+      colorScheme,
+      popupExpanded: Boolean(merged.popupExpanded)
     };
   }
 
   /**
    * Saves user settings to 'core.settings' (serialized + key-allowlisted).
-   * @param {Partial<{ deduplicate: boolean, historicalDedup: boolean, defaultFormat: 'individual' | 'zip' }>} patch
+   * @param {Partial<{ deduplicate: boolean, historicalDedup: boolean, defaultFormat: 'individual' | 'zip', colorScheme: 'dark' | 'light' | 'system', popupExpanded: boolean }>} patch
    * @returns {Promise<boolean>}
    */
   static async saveSettings(patch) {
@@ -119,6 +124,12 @@ export class StorageService {
       if (typeof patch.historicalDedup === 'boolean') safePatch.historicalDedup = patch.historicalDedup;
       if (patch.defaultFormat === 'zip' || patch.defaultFormat === 'individual') {
         safePatch.defaultFormat = patch.defaultFormat;
+      }
+      if (patch.colorScheme === 'dark' || patch.colorScheme === 'light' || patch.colorScheme === 'system') {
+        safePatch.colorScheme = patch.colorScheme;
+      }
+      if (typeof patch.popupExpanded === 'boolean') {
+        safePatch.popupExpanded = patch.popupExpanded;
       }
     }
     const operation = StorageService.settingsWrites.then(async () => {

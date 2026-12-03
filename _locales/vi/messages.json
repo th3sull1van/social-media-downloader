@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Tải xuống ảnh, video, reels, tin, video DASH có âm thanh, bộ sưu tập và hồ sơ từ Instagram, Facebook và Reddit ở độ phân giải gốc tối đa."
   },
-  "highResSubtitle": {
-    "message": "Tải Độ Phân Giải Tối Đa"
-  },
   "noticeUnrecognized": {
     "message": "Trang không được nhận dạng"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "Đang tải..."
+  },
+  "toggleTheme": {
+    "message": "Chuyển đổi giao diện sáng/tối"
+  },
+  "expandPopup": {
+    "message": "Mở rộng hoặc thu gọn cửa sổ"
+  },
+  "openFullView": {
+    "message": "Mở chế độ xem đầy đủ trên trang"
   }
 }

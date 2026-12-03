@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Instagram, Facebook, Reddit에서 사진, 동영상, 릴스, 스토리, DASH 동영상(오디오 포함), 갤러리 및 프로필을 원본 최고 해상도로 다운로드하세요."
   },
-  "highResSubtitle": {
-    "message": "최고 해상도 다운로드"
-  },
   "noticeUnrecognized": {
     "message": "인식할 수 없는 페이지"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "로딩 중..."
+  },
+  "toggleTheme": {
+    "message": "라이트/다크 테마 전환"
+  },
+  "expandPopup": {
+    "message": "팝업 확장 또는 축소"
+  },
+  "openFullView": {
+    "message": "페이지에서 전체 보기 열기"
   }
 }

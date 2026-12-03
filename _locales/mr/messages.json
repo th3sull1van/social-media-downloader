@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Instagram, Facebook आणि Reddit वरून फोटो, व्हिडिओ, रील्स, स्टोरीज, DASH व्हिडिओ आणि प्रोफाइल मूळ कमाल रिझोल्यूशनमध्ये डाउनलोड करा."
   },
-  "highResSubtitle": {
-    "message": "कमाल रिझोल्यूशन डाउनलोड"
-  },
   "noticeUnrecognized": {
     "message": "अनोळखी पृष्ठ"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "लोड होत आहे..."
+  },
+  "toggleTheme": {
+    "message": "लाइट/डार्क थीम बदला"
+  },
+  "expandPopup": {
+    "message": "पॉपअप विस्तृत किंवा लहान करा"
+  },
+  "openFullView": {
+    "message": "पेजवर पूर्ण दृश्य उघडा"
   }
 }

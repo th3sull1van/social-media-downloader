@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Instagram、Facebook、Redditから写真、動画、リール、ストーリー、DASH動画（音声付き）、ギャラリー、プロフィールを最高解像度でダウンロード。"
   },
-  "highResSubtitle": {
-    "message": "最高解像度ダウンロード"
-  },
   "noticeUnrecognized": {
     "message": "ページが認識されません"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "読み込み中..."
+  },
+  "toggleTheme": {
+    "message": "ライト/ダークテーマを切り替え"
+  },
+  "expandPopup": {
+    "message": "ポップアップを拡大・縮小"
+  },
+  "openFullView": {
+    "message": "ページ上で全画面表示を開く"
   }
 }

@@ -9,6 +9,7 @@ import { InstagramPlugin } from '../../src/plugins/instagram/InstagramPlugin.js'
 import { FacebookPlugin } from '../../src/plugins/facebook/FacebookPlugin.js';
 import { RedditPlugin } from '../../src/plugins/reddit/RedditPlugin.js';
 import { RedditMessages } from '../../src/plugins/reddit/RedditMessages.js';
+import { isSafeCssColor, isSafeCssHairline } from '../../src/core/ui/theme.js';
 
 export async function runContractTests() {
   const plugins = [InstagramPlugin, FacebookPlugin, RedditPlugin];
@@ -44,6 +45,17 @@ export async function runContractTests() {
     assert.ok(typeof Plugin.getFilters === 'function', `${Plugin.id} must implement getFilters()`);
     const filters = Plugin.getFilters();
     assert.ok(Array.isArray(filters) && filters.length > 0, `${Plugin.id} must provide filter definitions`);
+
+    // 7b. Declarative Accent Theme Contract
+    assert.ok(Plugin.theme && typeof Plugin.theme === 'object', `${Plugin.id} must declare a theme descriptor`);
+    assert.ok(isSafeCssColor(Plugin.theme.accent), `${Plugin.id} theme.accent must be a valid CSS color`);
+    assert.ok(isSafeCssColor(Plugin.theme.accentLight), `${Plugin.id} theme.accentLight must be a valid CSS color`);
+    assert.ok(isSafeCssColor(Plugin.theme.accentText), `${Plugin.id} theme.accentText must be a valid CSS color`);
+    assert.ok(isSafeCssColor(Plugin.theme.accentTextLight), `${Plugin.id} theme.accentTextLight must be a valid CSS color`);
+    assert.ok(isSafeCssColor(Plugin.theme.accentFg), `${Plugin.id} theme.accentFg must be a valid CSS color`);
+    if (Plugin.theme.accentHairline) {
+      assert.ok(isSafeCssHairline(Plugin.theme.accentHairline), `${Plugin.id} theme.accentHairline must be a valid CSS color/gradient`);
+    }
 
     // 8-11. Lifecycle / health / page-context methods are capability-scoped
     // (SPEC §27, AGENTS §32): plugins implement only what is consumed. No

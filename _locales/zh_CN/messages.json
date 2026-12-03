@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "从 Instagram、Facebook 和 Reddit 下载最高原始分辨率的照片、视频、Reels、快拍、DASH 视频（带音频）、画廊和个人资料。"
   },
-  "highResSubtitle": {
-    "message": "最高原画分辨率下载"
-  },
   "noticeUnrecognized": {
     "message": "未识别的页面"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "加载中..."
+  },
+  "toggleTheme": {
+    "message": "切换浅色/深色主题"
+  },
+  "expandPopup": {
+    "message": "展开或收起弹窗"
+  },
+  "openFullView": {
+    "message": "在页面中打开完整视图"
   }
 }

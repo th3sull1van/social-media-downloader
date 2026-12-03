@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Скачивайте фото, видео, рилс, истории, DASH-видео со звуком, галереи и профили из Instagram, Facebook и Reddit в максимальном оригинальном разрешении."
   },
-  "highResSubtitle": {
-    "message": "Загрузка в Максимальном Разрешении"
-  },
   "noticeUnrecognized": {
     "message": "Страница не распознана"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "Загрузка..."
+  },
+  "toggleTheme": {
+    "message": "Переключить светлую/тёмную тему"
+  },
+  "expandPopup": {
+    "message": "Развернуть или свернуть окно"
+  },
+  "openFullView": {
+    "message": "Открыть полный просмотр на странице"
   }
 }

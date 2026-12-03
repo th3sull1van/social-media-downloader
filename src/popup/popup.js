@@ -1,4 +1,10 @@
 import { MediaItemModel } from '../core/domain/MediaItem.js';
+import {
+  DEFAULT_SMD_THEME,
+  applyPluginTheme,
+  applyColorScheme,
+  resolveNextColorScheme
+} from '../core/ui/theme.js';
 
 /**
  * Social Media Downloader — Popup Controller
@@ -44,6 +50,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   applyI18n();
+  const brandTitle = document.getElementById('brand-title');
+  if (brandTitle && brandTitle.textContent) {
+    const cleanName = brandTitle.textContent.split(/\s*[-–—]\s*/)[0].trim();
+    if (cleanName) brandTitle.textContent = cleanName;
+  }
   try {
     const uiLang = typeof chrome !== 'undefined' && chrome.i18n?.getUILanguage ? chrome.i18n.getUILanguage() : '';
     if (uiLang) {
@@ -56,6 +67,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   const inactiveNotice = document.getElementById('inactive-notice');
   const activeSection = document.getElementById('active-section');
   const platformBadge = document.getElementById('platform-badge');
+  const btnExpandPopup = document.getElementById('btn-expand-popup');
+  const btnOpenModal = document.getElementById('btn-open-modal');
+  const btnThemeToggle = document.getElementById('btn-theme-toggle');
   const targetTypeLabel = document.getElementById('target-type-label');
   const targetTitle = document.getElementById('target-title');
   const mediaCounter = document.getElementById('media-counter');
@@ -110,6 +124,40 @@ document.addEventListener('DOMContentLoaded', async () => {
   /** @type {string[]} */
   let allowedMediaHostSuffixes = [];
   let activeThemeClass = '';
+  /** @type {'dark' | 'light' | 'system'} */
+  let currentColorScheme = 'dark';
+  let popupExpanded = false;
+
+  function applyExpandedState(expanded) {
+    popupExpanded = Boolean(expanded);
+    document.documentElement.setAttribute('data-expanded', popupExpanded ? 'true' : 'false');
+    if (btnExpandPopup) {
+      btnExpandPopup.setAttribute('aria-pressed', String(popupExpanded));
+    }
+  }
+
+  // Apply default SMD studio theme immediately before active plugin resolves.
+  applyPluginTheme(document.documentElement, DEFAULT_SMD_THEME);
+  applyColorScheme(document.documentElement, currentColorScheme, document);
+  applyExpandedState(false);
+  if (btnThemeToggle) {
+    const toggleLabel = t('toggleTheme');
+    if (toggleLabel && toggleLabel !== 'toggleTheme') {
+      btnThemeToggle.setAttribute('aria-label', toggleLabel);
+    }
+  }
+  if (btnExpandPopup) {
+    const expandLabel = t('expandPopup');
+    if (expandLabel && expandLabel !== 'expandPopup') {
+      btnExpandPopup.setAttribute('aria-label', expandLabel);
+    }
+  }
+  if (btnOpenModal) {
+    const openLabel = t('openFullView');
+    if (openLabel && openLabel !== 'openFullView') {
+      btnOpenModal.setAttribute('aria-label', openLabel);
+    }
+  }
 
   function isAllowedMediaUrl(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return false;
@@ -249,11 +297,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   /**
-   * Applies plugin metadata (capabilities / filters) to the popup chrome:
-   * platform badge, target label, quick-scanner buttons, filter tabs, and the
-   * Reddit-specific subreddit filter / deduplicate control. Visibility is
-   * derived from declared capabilities (SPEC §58), never from a platform id.
-   * @param {{ id: string, displayName?: string, themeClass?: string, mediaHostSuffixes?: string[], capabilities?: any, filters?: any[] }} info
+   * Applies plugin metadata (capabilities / filters / theme) to the popup chrome:
+   * platform badge, accent custom properties, target label, quick-scanner buttons,
+   * filter tabs, and Reddit-specific controls. Visibility is derived from declared
+   * capabilities (SPEC §58), never from a platform id.
+   * @param {{ id: string, displayName?: string, themeClass?: string, theme?: any, mediaHostSuffixes?: string[], capabilities?: any, filters?: any[] }} info
    */
   function applyPluginExtras(info) {
     const caps = info.capabilities || {};
@@ -263,9 +311,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     const filters = info.filters || [];
     const filterIds = filters.map((f) => f.id);
 
-    // Platform identity (badge / theme / allowed media hosts) comes from plugin metadata.
+    // Platform identity (badge / theme tokens / allowed media hosts) comes from plugin metadata.
     platformBadge.textContent = info.displayName || info.id;
     platformBadge.className = `platform-badge ${info.id}-badge`;
+    platformBadge.style.display = '';
     if (activeThemeClass) {
       document.body.classList.remove(activeThemeClass);
       activeThemeClass = '';
@@ -274,6 +323,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       activeThemeClass = info.themeClass.trim();
       document.body.classList.add(activeThemeClass);
     }
+    applyPluginTheme(document.documentElement, info.theme || DEFAULT_SMD_THEME);
     allowedMediaHostSuffixes = Array.isArray(info.mediaHostSuffixes) ? info.mediaHostSuffixes : [];
 
     updateTargetTypeLabel();
@@ -323,6 +373,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   function showInactiveState() {
     inactiveNotice.style.display = 'flex';
     activeSection.style.display = 'none';
+    document.documentElement.setAttribute('data-active', 'false');
+    if (platformBadge) platformBadge.style.display = 'none';
+    if (btnOpenModal) btnOpenModal.style.display = 'none';
+    applyPluginTheme(document.documentElement, DEFAULT_SMD_THEME);
   }
 
   function refreshState({ fallbackInactive = false } = {}) {
@@ -341,7 +395,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function renderPageState(pageState) {
     inactiveNotice.style.display = 'none';
-    activeSection.style.display = 'block';
+    activeSection.style.display = 'flex';
+    document.documentElement.setAttribute('data-active', 'true');
+    if (btnOpenModal) btnOpenModal.style.display = '';
 
     updateTargetTypeLabel(pageState.targetType);
     targetName = pageState.targetName || pageState.username || 'Media_Collection';
@@ -480,7 +536,6 @@ document.addEventListener('DOMContentLoaded', async () => {
           const placeholder = document.createElement('div');
           placeholder.className = 'video-placeholder';
           placeholder.setAttribute('aria-hidden', 'true');
-          placeholder.textContent = '▶';
           div.appendChild(placeholder);
         }
 
@@ -607,6 +662,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (!job) {
       progressContainer.style.display = 'none';
+      progressContainer.setAttribute('data-status', '');
       return;
     }
 
@@ -624,8 +680,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     btnCancelDownload.style.display = jobRunning ? 'inline-block' : 'none';
 
     if (isPackaging) {
+      progressContainer.setAttribute('data-status', 'running');
       progressStatusText.textContent = t('packagingZip');
     } else if (job.status === 'COMPLETED') {
+      progressContainer.setAttribute('data-status', 'completed');
       const parts = [];
       if (job.failed > 0) parts.push(t('itemsFailedLabel', [String(job.failed)]));
       if (typeof job.skippedDuplicates === 'number' && job.skippedDuplicates > 0) {
@@ -639,6 +697,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (displayedProgressJob === displayedJob) progressContainer.style.display = 'none';
       }, job.filenameOverridden ? 10000 : 4000);
     } else if (job.status === 'CANCELLED') {
+      progressContainer.setAttribute('data-status', 'cancelled');
       progressStatusText.textContent = t('downloadCancelled');
       const displayedJob = job;
       progressHideTimer = setTimeout(() => {
@@ -646,6 +705,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (displayedProgressJob === displayedJob) progressContainer.style.display = 'none';
       }, 4000);
     } else if (job.status === 'FAILED_SIZE') {
+      progressContainer.setAttribute('data-status', 'failed');
       progressStatusText.textContent = t('zipTooLarge');
       const displayedJob = job;
       progressHideTimer = setTimeout(() => {
@@ -653,6 +713,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (displayedProgressJob === displayedJob) progressContainer.style.display = 'none';
       }, 8000);
     } else if (job.status === 'FAILED') {
+      progressContainer.setAttribute('data-status', 'failed');
       progressStatusText.textContent = job.error === 'opfs_unavailable' || job.error === 'opfs_quota_exceeded'
         ? t('zipStorageUnavailable')
         : t('errorDownloading');
@@ -662,6 +723,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (displayedProgressJob === displayedJob) progressContainer.style.display = 'none';
       }, 6000);
     } else {
+      progressContainer.setAttribute('data-status', 'running');
       progressStatusText.textContent = t('downloading');
     }
   }
@@ -686,7 +748,40 @@ document.addEventListener('DOMContentLoaded', async () => {
       const preferredFormat = res.settings.defaultFormat === 'zip' ? 'zip' : 'individual';
       const radio = document.querySelector(`input[name="download-format"][value="${preferredFormat}"]`);
       if (radio instanceof HTMLInputElement) radio.checked = true;
+      currentColorScheme = applyColorScheme(document.documentElement, res.settings.colorScheme || 'dark', document);
+      applyExpandedState(Boolean(res.settings.popupExpanded));
     }
+  });
+
+  btnExpandPopup?.addEventListener('click', () => {
+    applyExpandedState(!popupExpanded);
+    chrome.runtime.sendMessage({
+      type: 'SAVE_SETTINGS',
+      payload: { popupExpanded }
+    });
+  });
+
+  btnOpenModal?.addEventListener('click', () => {
+    if (!currentTabId) return;
+    chrome.tabs.sendMessage(currentTabId, { type: 'TOGGLE_MODAL' }, () => {
+      void chrome.runtime.lastError;
+      if (typeof window.close === 'function') window.close();
+    });
+  });
+
+  btnThemeToggle?.addEventListener('click', () => {
+    const prefersDark = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : true;
+    currentColorScheme = applyColorScheme(
+      document.documentElement,
+      resolveNextColorScheme(currentColorScheme, prefersDark),
+      document
+    );
+    chrome.runtime.sendMessage({
+      type: 'SAVE_SETTINGS',
+      payload: { colorScheme: currentColorScheme }
+    });
   });
 
   document.querySelectorAll('input[name="download-format"]').forEach((input) => {
@@ -745,7 +840,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   function setActiveFilterTab(filterId) {
     activeFilter = filterId || 'all';
     document.querySelectorAll('.filter-tabs .tab').forEach((tEl) => {
-      tEl.classList.toggle('active', tEl.getAttribute('data-filter') === activeFilter);
+      const isMatch = tEl.getAttribute('data-filter') === activeFilter;
+      tEl.classList.toggle('active', isMatch);
+      tEl.setAttribute('aria-selected', String(isMatch));
     });
     renderGrid();
   }
@@ -786,7 +883,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     btnDedup.addEventListener('click', () => {
       dedupActive = !dedupActive;
       btnDedup.classList.toggle('active', dedupActive);
-      btnDedup.style.color = dedupActive ? 'var(--color-accent)' : 'var(--text-muted)';
       renderGrid();
     });
   }
@@ -846,6 +942,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         displayedProgressJob = null;
         progressContainer.style.display = 'flex';
+        progressContainer.setAttribute('data-status', 'failed');
         progressStatusText.textContent = response?.error || t('errorDownloading');
         progressPercentage.textContent = '';
         progressBarFill.style.width = '0%';
@@ -857,6 +954,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
       }
       progressContainer.style.display = 'flex';
+      progressContainer.setAttribute('data-status', 'running');
       progressStatusText.textContent = t('downloadStarting');
       progressBarFill.style.width = '0%';
       progressPercentage.textContent = '0%';

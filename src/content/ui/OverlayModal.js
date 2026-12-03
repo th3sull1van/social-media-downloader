@@ -4,6 +4,12 @@
  * by platform controller descriptors (`uiConfig`) and Core runtime callbacks.
  */
 import { createMediaGrid } from './MediaGrid.js';
+import {
+  DEFAULT_SMD_THEME,
+  applyPluginTheme,
+  applyColorScheme,
+  resolveNextColorScheme
+} from '../../core/ui/theme.js';
 
 /**
  * Escapes HTML special characters for safe template insertion of static labels.
@@ -24,6 +30,7 @@ export function escapeHtml(str) {
  * @typedef {Object} OverlayUIConfig
  * @property {string} id
  * @property {string} label
+ * @property {any} [theme]
  * @property {string} [fabThemeClass]
  * @property {string} [modalThemeClass]
  * @property {string} [chipClass]
@@ -31,6 +38,7 @@ export function escapeHtml(str) {
  * @property {{ id: string, labelKey: string }[]} filterTabs
  * @property {(state: any) => string} [formatTitle]
  * @property {(item: any, filterId: string) => boolean} [matchesCustomFilter]
+ * @property {(state: any, env: any) => boolean} [shouldShowFloatingWidget]
  */
 
 /**
@@ -68,6 +76,8 @@ export function createOverlayModal({
   let floatingWidget = null;
   /** @type {any} */
   let floatingModal = null;
+  /** @type {'dark' | 'light' | 'system'} */
+  let currentColorScheme = 'dark';
 
   function uiGetById(id) {
     return uiShadow?.querySelector(`#${id}`) || null;
@@ -133,10 +143,26 @@ export function createOverlayModal({
     }
   }
 
+  function shouldShowFloatingWidget() {
+    if (typeof uiConfig.shouldShowFloatingWidget === 'function') {
+      return Boolean(uiConfig.shouldShowFloatingWidget(state, env));
+    }
+    return state.targetType === 'post';
+  }
+
+  function updateFloatingWidgetVisibility() {
+    if (!floatingWidget) return;
+    floatingWidget.style.display = shouldShowFloatingWidget() ? '' : 'none';
+  }
+
   function updateFloatingWidgetBadge() {
     if (!floatingWidget) mount();
+    updateFloatingWidgetVisibility();
     const badge = floatingWidget?.querySelector('.smd-badge');
-    if (badge) badge.textContent = String(state.media.size);
+    if (badge) {
+      badge.textContent = String(state.media.size);
+      badge.setAttribute('data-has-media', state.media.size > 0 ? 'true' : 'false');
+    }
   }
 
   function updateSelectionSummary() {
@@ -193,6 +219,7 @@ export function createOverlayModal({
         const preferredFormat = res.settings.defaultFormat === 'zip' ? 'zip' : 'individual';
         const formatRadio = /** @type {HTMLInputElement | null} */ (floatingModal?.querySelector(`input[name="smd-modal-format"][value="${preferredFormat}"]`));
         if (formatRadio) formatRadio.checked = true;
+        currentColorScheme = applyColorScheme(uiRoot, res.settings.colorScheme || 'dark');
       }
     });
   }
@@ -207,7 +234,10 @@ export function createOverlayModal({
     const receiptActions = /** @type {HTMLElement | null} */ (uiGetById('smd-receipt-actions'));
 
     if (!job) {
-      if (box) box.style.display = 'none';
+      if (box) {
+        box.style.display = 'none';
+        box.setAttribute('data-status', '');
+      }
       state.isDownloading = false;
       if (btnRetry) btnRetry.style.display = 'none';
       if (receiptActions) receiptActions.style.display = 'none';
@@ -247,6 +277,7 @@ export function createOverlayModal({
 
     if (isFailed) {
       state.isDownloading = false;
+      box.setAttribute('data-status', 'failed');
       statusText.textContent = job.status === 'FAILED_SIZE'
         ? t('zipTooLarge')
         : (job.error === 'opfs_unavailable' || job.error === 'opfs_quota_exceeded'
@@ -256,12 +287,14 @@ export function createOverlayModal({
     }
 
     if (isRunning) {
+      box.setAttribute('data-status', 'running');
       statusText.textContent = isPackaging ? t('packagingZip') : t('downloading');
       return;
     }
 
     state.isDownloading = false;
     if (job.status === 'COMPLETED') {
+      box.setAttribute('data-status', 'completed');
       const parts = [];
       if (job.failed > 0) parts.push(t('itemsFailedLabel', [String(job.failed)]));
       if (typeof job.skippedDuplicates === 'number' && job.skippedDuplicates > 0) {
@@ -272,6 +305,7 @@ export function createOverlayModal({
         ? `${t('filenameOverriddenWarning')}${suffix}`
         : `${t('downloadComplete')}${suffix}`;
     } else {
+      box.setAttribute('data-status', 'cancelled');
       statusText.textContent = t('downloadCancelled');
     }
   }
@@ -309,24 +343,32 @@ export function createOverlayModal({
 
     uiRoot = doc.createElement('div');
     uiRoot.id = 'smd-ui-root';
+    applyPluginTheme(uiRoot, uiConfig.theme || DEFAULT_SMD_THEME);
+    applyColorScheme(uiRoot, currentColorScheme);
     uiShadow = uiRoot.attachShadow({ mode: 'closed' });
+
     const stylesheet = doc.createElement('link');
     stylesheet.rel = 'stylesheet';
     stylesheet.href = chromeApi.runtime.getURL('src/content/inpage_overlay.css');
     uiShadow.appendChild(stylesheet);
     mountParent.appendChild(uiRoot);
 
-    // A. Floating FAB Launch Button
+    // A. Floating FAB Launch Button (Darkroom Studio Pill with Site Accent Beacon & Counter)
     floatingWidget = doc.createElement('div');
     floatingWidget.id = 'smd-floating-widget';
     const fabTheme = uiConfig.fabThemeClass || '';
     floatingWidget.innerHTML = `
       <button class="smd-fab ${escapeHtml(fabTheme)}">
-        <span>${escapeHtml(t('downloadFloating'))}</span>
-        <span class="smd-badge">0</span>
+        <span class="smd-fab-brand" aria-hidden="true">
+          <img class="smd-fab-icon" src="${escapeHtml(fallbackIconUrl)}" alt="">
+          <span class="smd-fab-dot"></span>
+        </span>
+        <span class="smd-fab-label">${escapeHtml(t('downloadFloating'))}</span>
+        <span class="smd-badge" data-has-media="false">0</span>
       </button>
     `;
     floatingWidget.querySelector('button')?.addEventListener('click', toggleModal);
+    updateFloatingWidgetVisibility();
     uiShadow.appendChild(floatingWidget);
 
     // B. Embedded Modal Overlay
@@ -346,6 +388,8 @@ export function createOverlayModal({
       .map((tab, idx) => `<button class="smd-tab${idx === 0 ? ' active' : ''}" data-filter="${escapeHtml(tab.id)}">${escapeHtml(t(tab.labelKey))} <span id="smd-t-${escapeHtml(tab.id)}">(0)</span></button>`)
       .join('\n            ');
 
+    const toggleThemeLabel = t('toggleTheme');
+
     floatingModal.innerHTML = `
       <div class="smd-modal-content">
         <!-- Header -->
@@ -358,19 +402,38 @@ export function createOverlayModal({
           </div>
           <div class="smd-header-right">
             <span class="smd-platform-chip ${escapeHtml(uiConfig.chipClass || '')}">${escapeHtml(uiConfig.label)}</span>
-            <button id="smd-modal-close" class="smd-close-btn" aria-label="${escapeHtml(t('closeModal'))}">&times;</button>
+            <button type="button" id="smd-theme-toggle" class="smd-icon-btn" title="${escapeHtml(toggleThemeLabel)}" aria-label="${escapeHtml(toggleThemeLabel)}">
+              <svg class="smd-icon-sun" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="3"/>
+                <path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.05 1.05M11.55 11.55l1.05 1.05M12.6 3.4l-1.05 1.05M4.45 11.55L3.4 12.6"/>
+              </svg>
+              <svg class="smd-icon-moon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13.2 10.1A5.5 5.5 0 0 1 5.9 2.8a5.5 5.5 0 1 0 7.3 7.3Z"/>
+              </svg>
+            </button>
+            <button id="smd-modal-close" class="smd-close-btn" aria-label="${escapeHtml(t('closeModal'))}">
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8"/>
+              </svg>
+            </button>
           </div>
         </div>
 
         <!-- Scanner Bar -->
         <div class="smd-scanner-bar">
-          <button id="smd-scan-all" class="smd-btn-action smd-btn-primary">${escapeHtml(t('scanAll'))}</button>
+          <button id="smd-scan-all" class="smd-btn-action smd-btn-primary">
+            <svg class="smd-btn-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 5.5V3.5a1 1 0 0 1 1-1h2M10.5 2.5h2a1 1 0 0 1 1 1v2M13.5 10.5v2a1 1 0 0 1-1 1h-2M5.5 13.5h-2a1 1 0 0 1-1-1v-2"/>
+              <circle cx="8" cy="8" r="2"/>
+            </svg>
+            <span>${escapeHtml(t('scanAll'))}</span>
+          </button>
           ${scanButtonsHtml}
         </div>
 
         <!-- Scan Status Box -->
         <div id="smd-status-box" class="smd-status-box" style="display: none;">
-          <div>
+          <div class="smd-status-left">
             <span class="smd-spinner"></span><span class="smd-status-dot" style="display: none;"></span><span id="smd-status-text" aria-live="polite">${escapeHtml(t('scanning'))}</span>
           </div>
           <button id="smd-cancel-scan" class="smd-cancel-btn">${escapeHtml(t('stopScan'))}</button>
@@ -385,12 +448,12 @@ export function createOverlayModal({
 
         <!-- Selection Bar -->
         <div class="smd-selection-bar">
-          <div>
+          <div class="smd-selection-actions">
             <button id="smd-select-all" class="smd-link-btn">${escapeHtml(t('selectAll'))}</button>
-            <span style="margin: 0 4px;">•</span>
+            <span class="smd-divider" aria-hidden="true">·</span>
             <button id="smd-deselect-all" class="smd-link-btn">${escapeHtml(t('deselectAll'))}</button>
           </div>
-          <span id="smd-selection-summary">${escapeHtml(t('selectedSummary', ['0', '0']))}</span>
+          <span id="smd-selection-summary" class="smd-selection-summary">${escapeHtml(t('selectedSummary', ['0', '0']))}</span>
         </div>
 
         <!-- Media Grid -->
@@ -398,6 +461,13 @@ export function createOverlayModal({
 
         <!-- Empty State -->
         <div id="smd-empty" class="smd-empty-state" style="display: none;">
+          <div class="smd-empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+              <circle cx="8.5" cy="9.5" r="1.5"/>
+              <path d="M21 15.5l-4.5-4.5a1.4 1.4 0 0 0-2 0L7 18.5"/>
+            </svg>
+          </div>
           <p>${escapeHtml(t('emptyStateTitle'))}</p>
           <small>${escapeHtml(t('emptyStateDesc'))}</small>
         </div>
@@ -406,15 +476,17 @@ export function createOverlayModal({
         <div id="smd-download-progress-box" class="smd-progress-card" style="display: none;">
           <div class="smd-progress-header">
             <span id="smd-progress-status-text">${escapeHtml(t('downloading'))}</span>
-            <span id="smd-progress-percentage">0%</span>
+            <span id="smd-progress-percentage" class="smd-tabular-num">0%</span>
           </div>
           <div class="smd-progress-track">
             <div id="smd-progress-bar-fill" class="smd-progress-fill" style="width: 0%;"></div>
           </div>
-          <button id="smd-btn-retry-download" class="smd-cancel-btn" style="display: none; align-self: flex-end; margin-top: 4px; border-color: #9e9ea7; color: #9e9ea7;">${escapeHtml(t('retryBtn'))}</button>
-          <button id="smd-btn-cancel-download" class="smd-cancel-btn" style="align-self: flex-end; margin-top: 4px;">${escapeHtml(t('cancelBtn'))}</button>
-          <div id="smd-receipt-actions" class="smd-receipt-actions" style="display: none;">
-            <button id="smd-btn-show-folder" class="smd-cancel-btn" style="border-color: #9e9ea7; color: #9e9ea7;">${escapeHtml(t('showInFolder'))}</button>
+          <div class="smd-progress-actions">
+            <button id="smd-btn-retry-download" class="smd-btn-ghost" style="display: none;">${escapeHtml(t('retryBtn'))}</button>
+            <button id="smd-btn-cancel-download" class="smd-cancel-btn">${escapeHtml(t('cancelBtn'))}</button>
+            <div id="smd-receipt-actions" class="smd-receipt-actions" style="display: none;">
+              <button id="smd-btn-show-folder" class="smd-btn-ghost">${escapeHtml(t('showInFolder'))}</button>
+            </div>
           </div>
         </div>
 
@@ -424,11 +496,22 @@ export function createOverlayModal({
             <div class="smd-segmented" role="radiogroup" aria-label="${escapeHtml(t('formatLabel'))}">
               <label class="smd-segment">
                 <input type="radio" name="smd-modal-format" value="individual" checked>
-                <span class="smd-segment-face">${escapeHtml(t('formatFolders'))}</span>
+                <span class="smd-segment-face">
+                  <svg class="smd-segment-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"/>
+                  </svg>
+                  <span>${escapeHtml(t('formatFolders'))}</span>
+                </span>
               </label>
               <label class="smd-segment">
                 <input type="radio" name="smd-modal-format" value="zip">
-                <span class="smd-segment-face">${escapeHtml(t('formatZip'))}</span>
+                <span class="smd-segment-face">
+                  <svg class="smd-segment-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2.5" y="2.5" width="11" height="11" rx="2"/>
+                    <path d="M8 2.5v11M6.5 5.5h3M6.5 8.5h3"/>
+                  </svg>
+                  <span>${escapeHtml(t('formatZip'))}</span>
+                </span>
               </label>
             </div>
             <div class="smd-dedup-options">
@@ -446,6 +529,9 @@ export function createOverlayModal({
             </div>
           </div>
           <button id="smd-btn-start-download" class="smd-btn-download" disabled>
+            <svg class="smd-btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M2.5 13h11"/>
+            </svg>
             <span id="smd-download-text">${escapeHtml(t('downloadBtnDefault'))}</span>
           </button>
         </div>
@@ -456,6 +542,22 @@ export function createOverlayModal({
     updateModalTitle();
     updateAvatarUI();
     syncModalSettings();
+
+    // Theme toggle binding (isTrusted-guarded, persisted via StorageService)
+    uiGetById('smd-theme-toggle')?.addEventListener('click', (event) => {
+      if (event.isTrusted === false) return;
+      const win = env.window || globalThis;
+      const prefersDark = typeof win.matchMedia === 'function'
+        ? win.matchMedia('(prefers-color-scheme: dark)').matches
+        : true;
+      currentColorScheme = applyColorScheme(uiRoot, resolveNextColorScheme(currentColorScheme, prefersDark));
+      safeSendRuntimeMessage({ type: 'SAVE_SETTINGS', payload: { colorScheme: currentColorScheme } });
+    });
+
+    // Backdrop light-dismiss
+    floatingModal.addEventListener('click', (event) => {
+      if (event.target === floatingModal) toggleModal();
+    });
 
     // Format + Deduplication persistence bindings (isTrusted-guarded)
     floatingModal.querySelectorAll('input[name="smd-modal-format"]').forEach((input) => {
@@ -638,6 +740,7 @@ export function createOverlayModal({
     updateModalTitle,
     updateAvatarUI,
     updateFloatingWidgetBadge,
+    updateFloatingWidgetVisibility,
     updateScanStatusUI,
     setScanActionButtonsDisabled,
     setModalActiveFilter,

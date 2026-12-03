@@ -148,6 +148,7 @@
       isContextValid: isExtensionContextValid,
       onNavigation: () => {
         controller?.onNavigation?.();
+        overlay?.updateFloatingWidgetVisibility?.();
       }
     });
 
@@ -200,6 +201,7 @@
         case 'GET_PAGE_STATE':
         case 'GET_PAGE_CONTEXT': {
           controller.detectTarget();
+          overlay?.updateFloatingWidgetVisibility?.();
           sendResponse({
             platform: state.platform,
             targetName: state.targetName,

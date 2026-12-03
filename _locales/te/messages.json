@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Instagram, Facebook మరియు Reddit నుండి ఫోటోలు, వీడియోలు, రీల్స్, కథనాలు, DASH వీడియోలు మరియు ప్రొఫైల్‌లను అసలు గరిష్ట రిజల్యూషన్‌లో డౌన్‌లోడ్ చేయండి."
   },
-  "highResSubtitle": {
-    "message": "గరిష్ట రిజల్యూషన్ డౌన్‌లోడ్"
-  },
   "noticeUnrecognized": {
     "message": "గుర్తించబడని పేజీ"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "లోడ్ అవుతోంది..."
+  },
+  "toggleTheme": {
+    "message": "లైట్/డార్క్ థీమ్ మార్చండి"
+  },
+  "expandPopup": {
+    "message": "పాప్అప్‌ను విస్తరించండి లేదా కుదించండి"
+  },
+  "openFullView": {
+    "message": "పేజీలో పూర్తి వీక్షణను తెరవండి"
   }
 }

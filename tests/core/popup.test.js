@@ -8,6 +8,12 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { pathToFileURL } from 'node:url';
 import { MediaItemModel } from '../../src/core/domain/MediaItem.js';
+import {
+  DEFAULT_SMD_THEME,
+  applyPluginTheme,
+  applyColorScheme,
+  resolveNextColorScheme
+} from '../../src/core/ui/theme.js';
 
 function createPopupHarness({
   tabUrl = 'https://www.reddit.com/user/demo/',
@@ -15,6 +21,14 @@ function createPopupHarness({
     id: 'reddit',
     displayName: 'Reddit',
     themeClass: 'reddit-theme',
+    theme: {
+      accent: '#d93e00',
+      accentLight: '#c23600',
+      accentText: '#ff7a45',
+      accentTextLight: '#c23600',
+      accentFg: '#ffffff',
+      accentHairline: 'linear-gradient(90deg, #ff4500, #ff7a45)'
+    },
     mainWorldScript: null,
     mediaHostSuffixes: ['reddit.com', 'redd.it', 'redditmedia.com', 'redditstatic.com', 'redgifs.com', 'imgur.com'],
     capabilities: {
@@ -38,7 +52,8 @@ function createPopupHarness({
   scriptingFails = false
 } = {}) {
   const popupSrc = fs.readFileSync(new URL('../../src/popup/popup.js', import.meta.url), 'utf8')
-    .replace(/import\s*\{\s*MediaItemModel\s*\}\s*from\s*['"][^'"]+['"];?/, '');
+    .replace(/import\s*\{\s*MediaItemModel\s*\}\s*from\s*['"][^'"]+['"];?/, '')
+    .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\.\/core\/ui\/theme\.js['"];?/, '');
 
   const byId = new Map();
   const allElements = [];
@@ -48,7 +63,12 @@ function createPopupHarness({
       this.tagName = tag.toUpperCase();
       this.id = id;
       this.className = '';
-      this.style = { display: '' };
+      this._cssVars = new Map();
+      this.style = {
+        display: '',
+        setProperty: (k, v) => { this._cssVars.set(k, String(v)); },
+        getPropertyValue: (k) => this._cssVars.get(k) || ''
+      };
       this.attributes = {};
       this.children = [];
       this.parentNode = null;
@@ -140,7 +160,8 @@ function createPopupHarness({
     return el;
   };
   for (const id of [
-    'inactive-notice', 'active-section', 'platform-badge', 'target-type-label',
+    'brand-title', 'inactive-notice', 'active-section', 'platform-badge',
+    'btn-expand-popup', 'btn-open-modal', 'btn-theme-toggle', 'target-type-label',
     'target-title', 'media-counter', 'subreddit-filter-container', 'filter-subreddit',
     'btn-scan-all', 'scan-all-label', 'btn-scan-posts', 'btn-scan-stories',
     'btn-scan-highlights', 'btn-scan-avatar', 'btn-scan-fb-page', 'btn-scan-fb-tabs',
@@ -154,6 +175,8 @@ function createPopupHarness({
     'p-tab-all', 'p-tab-image', 'p-tab-video', 'p-tab-stories',
     'p-tab-highlights', 'p-tab-gallery', 'p-tab-redgifs'
   ]) make('div', id);
+
+  byId.get('brand-title').textContent = 'Social Media Downloader - Instagram, Facebook & Reddit';
 
   const dedupToggle = new FakeHTMLInputElement('popup-dedup-toggle', 'checkbox');
   const histToggle = new FakeHTMLInputElement('popup-historical-dedup-toggle', 'checkbox');
@@ -204,8 +227,9 @@ function createPopupHarness({
   };
 
   const sentRuntime = [];
+  const sentTabMessages = [];
   const runtimeListeners = [];
-  const win = { _smdAutoScanned: false };
+  const win = { _smdAutoScanned: false, close() {} };
   const chromeStub = {
     i18n: {
       getMessage: (k, subs) => (subs?.length ? `${k}:${subs.join(',')}` : k),
@@ -214,6 +238,7 @@ function createPopupHarness({
     tabs: {
       async query() { return [{ id: 7, url: tabUrl }]; },
       sendMessage(_tabId, msg, cb) {
+        sentTabMessages.push(msg);
         if (msg.type === 'GET_PAGE_STATE') {
           if (pageState === null) {
             chromeStub.runtime.lastError = { message: 'Could not establish connection' };
@@ -256,6 +281,10 @@ function createPopupHarness({
     document: doc,
     chrome: chromeStub,
     MediaItemModel,
+    DEFAULT_SMD_THEME,
+    applyPluginTheme,
+    applyColorScheme,
+    resolveNextColorScheme,
     HTMLInputElement: FakeHTMLInputElement,
     URL, Set, Map, Array, Object, String, Number, Boolean, Promise, Math, RegExp, Error,
     setTimeout: (fn) => { queueMicrotask(fn); return 1; },
@@ -273,10 +302,12 @@ function createPopupHarness({
     },
     byId,
     body,
+    docEl,
     formatInputs,
     dedupToggle,
     histToggle,
     sentRuntime,
+    sentTabMessages,
     deliverRuntime(msg) {
       for (const fn of runtimeListeners) fn(msg);
     }
@@ -316,8 +347,31 @@ export async function runPopupTests() {
     });
     await h.boot();
 
+    assert.equal(h.byId.get('brand-title').textContent, 'Social Media Downloader',
+      'brand title must strip dash suffix');
     assert.equal(h.byId.get('platform-badge').textContent, 'Reddit', 'badge uses plugin displayName');
     assert.ok(h.body.classList.contains('reddit-theme'), 'body applies plugin themeClass');
+    assert.equal(h.docEl.style.getPropertyValue('--smd-accent-dark'), '#d93e00',
+      'documentElement must receive plugin accent custom property');
+
+    // Expand toggle widens popup and persists popupExpanded via SAVE_SETTINGS
+    assert.equal(h.docEl.getAttribute('data-expanded'), 'false', 'popup must start unexpanded by default');
+    h.byId.get('btn-expand-popup').click();
+    assert.equal(h.docEl.getAttribute('data-expanded'), 'true', 'clicking expand must set data-expanded=true');
+    assert.ok(h.sentRuntime.some((m) => m.type === 'SAVE_SETTINGS' && m.payload?.popupExpanded === true),
+      'expand toggle must persist popupExpanded via SAVE_SETTINGS');
+
+    // Open full-view modal button dispatches TOGGLE_MODAL to active tab
+    h.byId.get('btn-open-modal').click();
+    assert.ok(h.sentTabMessages.some((m) => m.type === 'TOGGLE_MODAL'),
+      'open-modal button must send TOGGLE_MODAL to active tab');
+
+    // Theme toggle flips dark -> light and persists colorScheme via SAVE_SETTINGS
+    assert.equal(h.docEl.getAttribute('data-color-scheme'), 'dark', 'default colorScheme must be dark-first');
+    h.byId.get('btn-theme-toggle').click();
+    assert.equal(h.docEl.getAttribute('data-color-scheme'), 'light', 'clicking toggle must switch to light');
+    assert.ok(h.sentRuntime.some((m) => m.type === 'SAVE_SETTINGS' && m.payload?.colorScheme === 'light'),
+      'theme toggle must persist colorScheme via SAVE_SETTINGS');
     // Foreign platform activeJob (instagram) must NOT display progress bar in Reddit popup
     assert.notEqual(h.byId.get('download-progress-container').style.display, 'flex',
       'foreign-platform active job must be filtered out on popup init');

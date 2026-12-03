@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "從 Instagram、Facebook 和 Reddit 下載最高原始解析度的相片、影片、Reels、限時動態、DASH 影片（含音訊）、圖庫與個人檔案。"
   },
-  "highResSubtitle": {
-    "message": "最高原畫解析度下載"
-  },
   "noticeUnrecognized": {
     "message": "無法辨識的頁面"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "載入中..."
+  },
+  "toggleTheme": {
+    "message": "切換淺色/深色主題"
+  },
+  "expandPopup": {
+    "message": "展開或收合彈窗"
+  },
+  "openFullView": {
+    "message": "在頁面中開啟完整檢視"
   }
 }

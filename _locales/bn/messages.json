@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "ইনস্টাগ্রাম, ফেসবুক এবং রেডডিট থেকে ফটো, ভিডিও, গল্প, ড্যাশ ভিডিও এবং প্রোফাইল সম্পূর্ণ মূল রেজোলিউশনে ডাউনলোড করুন।"
   },
-  "highResSubtitle": {
-    "message": "সর্বোচ্চ রেজোলিউশন ডাউনলোড"
-  },
   "noticeUnrecognized": {
     "message": "অচেনা পৃষ্ঠা"
   },
@@ -238,5 +235,14 @@
   },
   "loadingLabel": {
     "message": "লোড হচ্ছে..."
+  },
+  "toggleTheme": {
+    "message": "হালকা/গাঢ় থিম পরিবর্তন করুন"
+  },
+  "expandPopup": {
+    "message": "পপআপ প্রসারিত বা সংকুচিত করুন"
+  },
+  "openFullView": {
+    "message": "পৃষ্ঠায় পূর্ণ ভিউ খুলুন"
   }
 }
