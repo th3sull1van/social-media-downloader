@@ -18,6 +18,17 @@
   (`29246820014972723`, fallbacks `28544666141895803` / `28975909992013618` /
   `27672504985785333`). Tolerates non-fatal GraphQL `field_exception`
   warnings when all returned edges/items carry intact media.
+- **Profile lookup:** *Observed (2026-11-29, authenticated private capture)* —
+  the web client no longer requests REST `api/v1/users/web_profile_info/` and
+  that endpoint answers HTTP 404. Numeric IDs are resolved from inline page
+  `<script>` data or the first feed page; REST is only a last-resort probe.
+  *Observed* — every Relay operation must receive the provider flags its live
+  operation declares (`PolarisDSA16Entrypoint…` for
+  `PolarisProfilePageContentQuery`, `PolarisProductTagIndicator…` for
+  `PolarisProfilePostsQuery`); otherwise the server answers
+  `missing_required_variable_value` (code `1675012`) and the client falls
+  back to the next doc ID. *Inferred* — these flags stay stable only while
+  the server keeps them non-optional, so new ones may appear after a deploy.
 - **Highlights:** uses `PolarisProfileStoryHighlightsTrayContentQuery`
   (`26970053832668570`, fallback `38168009559465141`), then
   `PolarisStoriesV3HighlightsPageQuery` (primary `28325328583775973`, fallback

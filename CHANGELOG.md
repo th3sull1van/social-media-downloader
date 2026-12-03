@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.3.0] — 2026-12-03
+
+### Added
+
+- **Darkroom Studio UI Redesign & Per-Platform Theme System**:
+  - Introduced shared design tokens (`src/core/ui/tokens.css`) and theme engine (`src/core/ui/theme.js`) with light/dark mode support and plugin-owned calibrated accent themes (`InstagramTheme`, `FacebookTheme`, `RedditTheme`).
+  - Redesigned the Popup (`560×600px` 4-column comfortable grid by default, expandable to `780×600px` 5-column view, plus full-page modal trigger and streamlined header) and Shadow DOM in-page modal/FAB (shown only on individual post/photo/reel views).
+  - Updated all 22 locales with full key and placeholder parity.
+- **Automatic Multi-Part ZIP Splitting**:
+  - When a ZIP archive reaches the 1 GiB (`MAX_ZIP_BYTES`) or entry limit while already holding files, `DownloadManager` now finalizes and downloads the current part (`_part1.zip`, `_part2.zip`, …), reclaims OPFS space on disk completion, and seamlessly opens a fresh OPFS session for the remaining items instead of failing with `FAILED_SIZE`.
+- **IDM-Safe `<a download>` Handoff for `blob:` Downloads**:
+  - Added `OFFSCREEN_TRIGGER_ANCHOR_DOWNLOAD` in `offscreen.js` + `chrome.downloads.onCreated` tracking in `DownloadManager.downloadBlobUrl` so Chromium populates `suggested_name` before `onDeterminingFilename` fires, preserving readable filenames even when competing download managers (e.g. IDM Integration Module) are installed, with automatic fallback to `chrome.downloads.download`.
+
+### Performance
+
+- **Zero-Copy `MessagePort` & Optimized OPFS/ZIP I/O**:
+  - Upgraded Service Worker ↔ Offscreen ZIP transport to a zero-copy Transferable `MessagePort` (`2 MiB` chunks, transparent `512 KiB` Base64 fallback), added single-write `OFFSCREEN_ADD_SINGLE_ENTRY`, coalesced small `ReadableStream` chunks in `ArchiveService.pipeSource`, wrote Central Directory + EOCD in a single OPFS write, adopted native `Uint8Array.prototype.toBase64`/`fromBase64`, and upgraded CRC-32 to slicing-by-4.
+- **DownloadManager Concurrency & State Overhead**:
+  - Enabled parallel `<= 8 MiB` response prefetching outside the ZIP entry lock under a `24 MiB` `ByteBudgetSemaphore`, raised deduplication concurrency from `1` to `4` with per-signature coordination, removed the artificial `40 ms` per-item delay, compacted `downloadLedger` persistence (`O(active)`), coalesced intermediate state writes (`150 ms`), and throttled intermediate progress/badge broadcasts (`60 ms`).
+- **Reddit DASH & Scanner Throughput**:
+  - Fetched video and audio tracks concurrently in `RedditVideoMuxer.downloadMuxedVideo`, reused `videoBuffer` across `audioFallbacks` without re-downloading video, reduced `resolveStreams` `HEAD` probes via two-wave resolution/audio probing, and skipped trailing `400 ms` sleeps at pagination exit in `RedditScanner`.
+
+### Fixed
+
+- **Instagram Profile Lookup (network evidence: authenticated capture, 2026-11-29)**:
+  - Demoted the deprecated REST `web_profile_info` lookup to a last-resort probe. Instagram's web client no longer requests it and it answers HTTP 404 even when authenticated, so every profile scan surfaced a failed request and paid an extra round trip. Numeric IDs now come from inline `<script>` inspection or the first GraphQL feed page, and `media_count`/`follower_count` come from the GraphQL profile response.
+  - Added the relay provider flags each live operation declares (`PolarisDSA16Entrypoint…` on `PolarisProfilePageContentQuery`, `PolarisProductTagIndicator…` on `PolarisProfilePostsQuery`). Without them the live doc ID answered `missing_required_variable_value` (code `1675012`) before the verified doc ID fallback ran, costing two guaranteed-failed requests per scan.
+  - Regression coverage: profile lookups must not call `web_profile_info` on the normal path, and both operations must send those flags (`tests/integration/instagram-highlights.test.js`).
+- **Core Download Naming & Progress Bar Layout**:
+  - Individual ("In Folders") downloads now verify the browser-reported filename after each item, mirroring the existing ZIP check, and reconfirm post-completion via `chrome.downloads.search` to avoid false-positive override warnings from temporary `.crdownload` names.
+  - Fixed line-wrapping alignment in both the in-page modal and popup progress headers so percentage counters stay on one line (`white-space: nowrap`).
+  - Documented the external download manager conflict, Chrome History evidence, and workaround in [docs/development/download-filename-conflicts.md](docs/development/download-filename-conflicts.md).
+
 ## [1.2.2] — 2026-11-17
 
 ### Fixed

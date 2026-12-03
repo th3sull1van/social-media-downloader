@@ -6,7 +6,7 @@ Per AGENTS §53, every host permission documents its owner plugin, purpose, and 
 
 | Permission | Purpose |
 |---|---|
-| `downloads` | Core DownloadManager calls `chrome.downloads.download/cancel` and listens to `onChanged`. Filenames are passed via the `filename` option of `download()` (no `onDeterminingFilename` listener — see DownloadManager). |
+| `downloads` | Core DownloadManager calls `chrome.downloads.download/cancel` and listens to `onChanged`. Filenames are passed via the `filename` option of `download()` (no `onDeterminingFilename` listener — see DownloadManager). Post-download verification flags renames by competing managers; see [download filename conflicts](../development/download-filename-conflicts.md). |
 | `storage` + `unlimitedStorage` | Core persists settings and deduplication history in `chrome.storage.local`; temporary ZIP/generated media uses extension-origin OPFS. See [storage lifecycle](storage.md). |
 | `activeTab` | Popup requests the active tab URL to detect the platform. |
 | `scripting` | Popup injects `src/content/content.js` (and the owning platform's `MAIN`-world script when declared) if not yet present on an already-open tab. |

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "default_locale": "pt_BR",
   "name": "__MSG_extensionName__",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "__MSG_extensionDescription__",
   "permissions": [
     "downloads",
@@ -56,6 +56,7 @@
         "src/plugins/instagram/InstagramContentController.js",
         "src/plugins/instagram/InstagramDetector.js",
         "src/plugins/instagram/InstagramNormalizer.js",
+        "src/plugins/instagram/InstagramTheme.js",
         "src/core/domain/MediaItem.js",
         "src/core/domain/PlatformTarget.js"
       ],
@@ -68,6 +69,7 @@
         "src/plugins/facebook/FacebookContentController.js",
         "src/plugins/facebook/FacebookDetector.js",
         "src/plugins/facebook/FacebookNormalizer.js",
+        "src/plugins/facebook/FacebookTheme.js",
         "src/core/domain/MediaItem.js",
         "src/core/domain/PlatformTarget.js",
         "src/core/services/FilenameService.js"
@@ -89,6 +91,8 @@
     {
       "resources": [
         "assets/icons/icon32.png",
+        "src/core/ui/tokens.css",
+        "src/core/ui/theme.js",
         "src/content/inpage_overlay.css",
         "src/content/bridge/MainWorldBridge.js",
         "src/content/runtime/NavigationTracker.js",
@@ -109,6 +113,7 @@
         "src/plugins/reddit/RedditDetector.js",
         "src/plugins/reddit/RedditScanner.js",
         "src/plugins/reddit/RedditNormalizer.js",
+        "src/plugins/reddit/RedditTheme.js",
         "src/core/domain/MediaItem.js",
         "src/core/domain/PlatformTarget.js",
         "src/core/services/FilenameService.js"
