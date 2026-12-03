@@ -12,6 +12,7 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Version-1.3.0-10b981?style=for-the-badge" alt="Version 1.3.0">
   <img src="https://img.shields.io/badge/Manifest-V3-3b82f6?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Chrome Manifest V3">
   <img src="https://img.shields.io/badge/Runtime-Bun-f472b6?style=for-the-badge&logo=bun&logoColor=white" alt="Runtime Bun">
   <img src="https://img.shields.io/badge/License-MIT-6366f1?style=for-the-badge" alt="License MIT">
@@ -21,25 +22,52 @@
 
 ---
 
+## Interface Preview (Darkroom Studio)
+
+Built with a dedicated design token system (`src/core/ui/tokens.css`) and plugin-owned accent themes for **Instagram**, **Facebook**, and **Reddit**, supporting both **Dark** and **Light** modes, an expandable Popup (**4-column default** / **5-column expanded**), and a full-page **Shadow DOM overlay modal**.
+
+### Popup — Per-Platform Themes (Dark & Expanded Views)
+<p align="center">
+  <img src="docs/assets/screenshots/popup-themes-dark.png" alt="Social Media Downloader Popup in Dark Mode across Instagram, Facebook and expanded Reddit views" width="100%">
+</p>
+
+### Popup — Light Mode & Idle State
+<p align="center">
+  <img src="docs/assets/screenshots/popup-themes-light.png" alt="Social Media Downloader Popup in Light Mode and Idle State" width="760">
+</p>
+
+### In-Page Overlay Modal (Instagram Dark & Reddit Light)
+| Instagram (Dark Mode) | Reddit (Light Mode) |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/overlay-instagram-dark.png" alt="In-page modal on Instagram in Dark Mode"> | <img src="docs/assets/screenshots/overlay-reddit-light.png" alt="In-page modal on Reddit in Light Mode"> |
+
+---
+
 ## Key Architecture & Capabilities
 
 - **Strict Core / Plugin Separation**:
   - Independent first-class platform plugins for **Instagram**, **Facebook**, and **Reddit**.
-  - Generic Core owns download management, queue orchestration, ZIP packaging, filename sanitization, and localized UI.
+  - Generic Core owns download management, queue orchestration, ZIP packaging, filename sanitization, theming infrastructure, and localized UI.
   - Zero cross-plugin leakage or platform conditionals in Core infrastructure.
 
+- **Darkroom Studio UI & Adaptive Platform Themes**:
+  - Shared tokens + plugin-owned accent palettes (`InstagramTheme`, `FacebookTheme`, `RedditTheme`) with persisted Light/Dark preference.
+  - Comfortable 4-column default Popup (`560×600px`) with one-click expand (`780×600px`, 5 columns), full-page Shadow DOM modal trigger, and post-only floating action pill.
+
 - **Maximum Resolution & Authentic CDN Extraction**:
-  - **Instagram**: GraphQL profile harvesting, full multi-slide carousel preservation, Reels, Stories, Highlights, and uncompressed avatar resolution.
+  - **Instagram**: GraphQL profile harvesting with Relay provider flags, full multi-slide carousel preservation, Reels, Stories, Highlights, and uncompressed avatar resolution.
   - **Facebook**: In-page navigation across photo tabs with progressive pagination, DOM harvesting, and CDN dimension parameter stripping while preserving signed URLs.
   - **Reddit**: Public JSON API multi-source discovery, direct uncompressed images, galleries, RedGifs video resolution, and cross-post deduplication.
 
-- **In-Browser DASH Audio/Video Multiplexing**:
-  - Reddit DASH videos with split video and audio tracks are paired and multiplexed directly inside the browser using a lightweight MP4 muxer engine (`RedditVideoMuxer`).
-  - Generates ready-to-play single `.mp4` video files with synchronized audio with zero external server dependencies.
+- **Parallel In-Browser DASH Audio/Video Multiplexing**:
+  - Reddit DASH videos with split video and audio tracks are probed via two-wave `HEAD` resolution, downloaded in parallel, and multiplexed directly inside the browser (`RedditVideoMuxer`), reusing the video buffer across audio fallbacks.
+  - Generates ready-to-play single `.mp4` video files with synchronized audio and zero external server dependencies.
 
-- **Memory-Safe Offscreen ZIP Packaging & Folder Downloads**:
-  - Download media individually into cleanly organized directories (`Downloads/SMD/...`) or package batches into a single ZIP archive.
-  - Offscreen document execution avoids service worker memory constraints and uses stream-safe chunked packing with a 1GB safety ceiling.
+- **High-Speed OPFS ZIP Packaging, Multi-Part Splitting & Folder Downloads**:
+  - Download media individually into cleanly organized directories (`Downloads/SMD/...`) or package batches into ZIP archives.
+  - Zero-copy Transferable `MessagePort` (`2 MiB` chunks with transparent `512 KiB` Base64 fallback), single-write `OFFSCREEN_ADD_SINGLE_ENTRY`, `ReadableStream` chunk coalescing, single-write Central Directory + EOCD, slicing-by-4 CRC-32, parallel `<= 8 MiB` response prefetching under a `24 MiB` byte-budget semaphore, and concurrent deduplication.
+  - **Automatic Multi-Part ZIP Splitting**: Batches exceeding the 1 GiB per-archive ceiling automatically split into `_part1.zip`, `_part2.zip`, … while reclaiming OPFS space between parts.
+  - **External Download Manager Compatibility**: Uses an offscreen `<a download>` handoff tracked via `chrome.downloads.onCreated` (with automatic fallback to `chrome.downloads.download`) so Chromium populates `suggested_name` before `onDeterminingFilename` fires (preventing UUID renames by tools like IDM).
 
 - **Security & Subframe Isolation**:
   - Content scripts and main-world bridges enforce top-window frame isolation (`window === window.top`) to avoid interference from third-party or internal iframes.
@@ -98,18 +126,19 @@ Downloads/
             └── r_{subreddit}_u_{author}_{postId}_{mediaId}.mp4
 ```
 
-Or packaged into a single timestamped ZIP archive:
+Or packaged into timestamped ZIP archive(s) (automatically split into `_part1.zip`, `_part2.zip`, … when exceeding 1 GiB):
 ```text
 Downloads/
-└── SMD/
-    └── facebook_Target_Name_2026-08-28_15-30-00.zip
+├── instagram-@username-2026-12-03_15-30-00.zip
+│   (or multi-part: instagram-@username-2026-12-03_15-30-00_part1.zip, _part2.zip, ...)
 ```
 
 ---
 
 ## Getting Started & Installation
 
-1. **Clone the repository**:
+1. **Download a release or clone the repository**:
+   - Download and unzip the latest Chrome bundle from [GitHub Releases](https://github.com/th3sull1van/social-media-downloader/releases), **or** clone the repo:
    ```bash
    git clone https://github.com/th3sull1van/social-media-downloader.git
    ```
@@ -118,7 +147,7 @@ Downloads/
 3. **Enable Developer Mode**:
    - Toggle the **Developer mode** switch in the upper-right corner.
 4. **Load Unpacked Extension**:
-   - Click **Load unpacked** and select the `social-media-downloader` root directory.
+   - Click **Load unpacked** and select the extracted folder (or repository root directory).
 5. **Start Downloading**:
    - Visit any profile or post on Instagram, Facebook, or Reddit, and click the SMD icon or use the in-page overlay controls!
 

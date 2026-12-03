@@ -69,3 +69,11 @@ The system is designed around a plugin architecture:
 
 4. **Meta Shared (`src/plugins/meta-shared/`)**:
    - CDN URL handling (`MetaCdn`) and media-node classification (`MetaNode`). Authentication and GraphQL transport remain in the owning platform implementation.
+
+
+---
+
+## UI & Theming Architecture (Darkroom Studio)
+
+- **Core Tokens & Engine (`src/core/ui/`)**: `tokens.css` defines shared neutral surfaces, typography, spacing, motion, and Dark/Light palettes; `theme.js` resolves and applies CSS custom properties (`--smd-accent`, `--smd-accent-soft`, etc.) without platform conditionals.
+- **Plugin-Owned Accent Themes**: Each plugin declares its own calibrated palette (`InstagramTheme.js`, `FacebookTheme.js`, `RedditTheme.js`) exposed via `plugin.theme`, consumed consistently by the Popup (`560×600px` 4-column default / `780×600px` 5-column expanded), Shadow DOM in-page overlay modal, and download progress badges.

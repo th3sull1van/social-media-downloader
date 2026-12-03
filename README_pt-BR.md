@@ -12,6 +12,7 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Vers%C3%A3o-1.3.0-10b981?style=for-the-badge" alt="Versão 1.3.0">
   <img src="https://img.shields.io/badge/Manifest-V3-3b82f6?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Chrome Manifest V3">
   <img src="https://img.shields.io/badge/Runtime-Bun-f472b6?style=for-the-badge&logo=bun&logoColor=white" alt="Runtime Bun">
   <img src="https://img.shields.io/badge/Licen%C3%A7a-MIT-6366f1?style=for-the-badge" alt="Licença MIT">
@@ -21,25 +22,52 @@
 
 ---
 
+## Prévia da Interface (Darkroom Studio)
+
+Desenvolvida com sistema de design tokens compartilhado (`src/core/ui/tokens.css`) e temas de destaque calibrados por plataforma (**Instagram**, **Facebook** e **Reddit**), com suporte aos modos **Escuro** e **Claro**, Popup expansível (**4 colunas padrão** / **5 colunas expandido**) e **modal in-page em Shadow DOM**.
+
+### Popup — Temas por Plataforma (Modo Escuro e Visão Expandida)
+<p align="center">
+  <img src="docs/assets/screenshots/popup-themes-dark.png" alt="Popup do Social Media Downloader em Modo Escuro no Instagram, Facebook e Reddit expandido" width="100%">
+</p>
+
+### Popup — Modo Claro e Estado Inativo
+<p align="center">
+  <img src="docs/assets/screenshots/popup-themes-light.png" alt="Popup do Social Media Downloader em Modo Claro e Estado Inativo" width="760">
+</p>
+
+### Modal In-Page (Instagram Escuro & Reddit Claro)
+| Instagram (Modo Escuro) | Reddit (Modo Claro) |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/overlay-instagram-dark.png" alt="Modal in-page no Instagram em Modo Escuro"> | <img src="docs/assets/screenshots/overlay-reddit-light.png" alt="Modal in-page no Reddit em Modo Claro"> |
+
+---
+
 ## Principais Recursos & Arquitetura
 
 - **Separação Estrita Core / Plugins**:
   - Plugins independentes de primeira classe para **Instagram**, **Facebook** e **Reddit**.
-  - O Core genérico gerencia downloads, filas, empacotamento ZIP, sanitização de nomes de arquivos e interface unificada.
+  - O Core genérico gerencia downloads, filas, empacotamento ZIP, sanitização de nomes de arquivos, infraestrutura de temas e interface unificada.
   - Zero vazamento entre plugins e sem condicionais de plataforma na infraestrutura genérica.
 
+- **Interface Darkroom Studio e Temas por Plataforma**:
+  - Tokens compartilhados + paletas de destaque de cada plugin (`InstagramTheme`, `FacebookTheme`, `RedditTheme`) com alternância persistente entre Modo Escuro e Claro.
+  - Popup confortável em 4 colunas por padrão (`560×600px`) com expansão em um clique (`780×600px`, 5 colunas), abertura direta do modal em tela cheia e botão flutuante exibido apenas em postagens individuais.
+
 - **Extração em Resolução Máxima Original de CDN**:
-  - **Instagram**: Extração de perfis via GraphQL, preservação de carrosséis com múltiplos slides, Reels, Stories, Destaques e avatares sem compressão.
+  - **Instagram**: Extração de perfis via GraphQL com flags Relay alinhadas, preservação de carrosséis com múltiplos slides, Reels, Stories, Destaques e avatares sem compressão.
   - **Facebook**: Navegação in-page pelas abas de fotos com paginação progressiva, coleta DOM/JSON e remoção de parâmetros de corte de CDN preservando URLs assinadas.
   - **Reddit**: Descoberta multi-origem via API JSON pública, imagens de alta resolução, galerias, resolução de vídeos RedGifs e desduplicação de crossposts priorizando os de maior pontuação.
 
-- **Multiplexação de Áudio/Vídeo DASH no Navegador**:
-  - Vídeos DASH do Reddit com faixas de áudio e vídeo separadas são pareados e multiplexados diretamente no navegador através do motor MP4 (`RedditVideoMuxer`).
+- **Multiplexação Paralela de Áudio/Vídeo DASH no Navegador**:
+  - Vídeos DASH do Reddit com faixas de áudio e vídeo separadas são sondados em duas ondas de `HEAD`, baixados em paralelo e multiplexados diretamente no navegador (`RedditVideoMuxer`), reutilizando o buffer de vídeo nos fallbacks de áudio.
   - Gera arquivos `.mp4` completos e sincronizados com zero dependência de servidores externos.
 
-- **Empacotamento ZIP Offscreen Seguro e Download em Pastas**:
+- **Empacotamento ZIP OPFS de Alta Velocidade, Divisão Multi-Parte e Download em Pastas**:
   - Baixe mídias individualmente em pastas organizadas (`Downloads/SMD/...`) ou empacote lotes em arquivos `.ZIP`.
-  - Execução via documento offscreen para contornar limites de memória do service worker com teto de segurança de 1GB.
+  - Transporte binário zero-copy via `MessagePort` (chunks Transferable de `2 MiB` com fallback transparente em Base64 de `512 KiB`), escrita única por entrada (`OFFSCREEN_ADD_SINGLE_ENTRY`), coalescing de `ReadableStream`, Central Directory + EOCD em 1 escrita OPFS, CRC-32 slicing-by-4, pré-download paralelo de respostas `<= 8 MiB` sob semáforo de `24 MiB` e deduplicação concorrente.
+  - **Divisão Automática em Múltiplos ZIPs**: Seleções acima de 1 GiB são divididas automaticamente em `_part1.zip`, `_part2.zip`, … liberando o espaço OPFS a cada parte concluída.
+  - **Compatibilidade com Gerenciadores Externos (ex.: IDM)**: Disparo de `blob:` via `<a download>` no documento offscreen rastreado por `chrome.downloads.onCreated` (com fallback automático para `chrome.downloads.download`), garantindo que o nome real do arquivo seja preservado antes do `onDeterminingFilename`.
 
 - **Segurança e Isolamento de Subframes**:
   - Content scripts e bridges de main-world bloqueiam execução em subframes (`window === window.top`), evitando interferência de iframes internos ou proxies.
@@ -96,18 +124,19 @@ Downloads/
             └── r_{subreddit}_u_{autor}_{postId}_{mediaId}.mp4
 ```
 
-Ou em arquivo `.ZIP` consolidado:
+Ou em arquivo(s) `.ZIP` com timestamp (divididos automaticamente em `_part1.zip`, `_part2.zip`, … ao exceder 1 GiB):
 ```text
 Downloads/
-└── SMD/
-    └── facebook_Nome_Do_Perfil_2026-08-28_15-30-00.zip
+├── instagram-@usuario-2026-12-03_15-30-00.zip
+│   (ou multi-parte: instagram-@usuario-2026-12-03_15-30-00_part1.zip, _part2.zip, ...)
 ```
 
 ---
 
 ## Como Instalar e Usar
 
-1. **Clone o repositório**:
+1. **Baixe a release ou clone o repositório**:
+   - Baixe e descompacte o pacote mais recente em [GitHub Releases](https://github.com/th3sull1van/social-media-downloader/releases), **ou** clone o repositório:
    ```bash
    git clone https://github.com/th3sull1van/social-media-downloader.git
    ```
@@ -116,7 +145,7 @@ Downloads/
 3. **Ative o Modo do Desenvolvedor**:
    - Ative a chave **Modo do desenvolvedor** no canto superior direito.
 4. **Carregue a Extensão**:
-   - Clique em **Carregar sem compactação** e selecione a pasta raiz deste repositório.
+   - Clique em **Carregar sem compactação** e selecione a pasta extraída (ou a pasta raiz deste repositório).
 5. **Comece a Baixar**:
    - Acesse qualquer perfil ou publicação no Instagram, Facebook ou Reddit e clique no ícone da extensão ou use os controles sobrepostos na página!
 

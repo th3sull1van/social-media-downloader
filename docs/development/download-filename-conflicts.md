@@ -32,13 +32,28 @@ Historically the same conflict renamed packaged ZIPs (see the
 **not** register `onDeterminingFilename` itself: competing suggestions conflict
 and the other manager wins.
 
+## Mitigation (v1.3.0+)
+
+For `blob:` downloads (ZIP archives and generated/deduplicated blobs),
+`DownloadManager.downloadBlobUrl` now triggers an offscreen `<a download="...">`
+element (`OFFSCREEN_TRIGGER_ANCHOR_DOWNLOAD` in `src/offscreen/offscreen.js`)
+and captures the created download via `chrome.downloads.onCreated`. Because
+Blink sets `DownloadUrlParameters.suggested_name` **before**
+`onDeterminingFilename` fires, both Chrome and competing managers such as IDM
+receive the real basename (e.g. `instagram-@user-2026-12-03_part1.zip`) rather
+than the opaque blob UUID. If the offscreen anchor path is unavailable, the
+manager falls back automatically to `chrome.downloads.download`.
+
 ## Detection
 
 `DownloadManager.verifyDownloadedFilename` runs after each browser download
-(ZIP and individual) and compares the reported basename with the requested one
-(ignoring Chrome's `uniquify` suffix `name (1).jpg`). On a mismatch it logs a
-warning and sets `job.filenameOverridden`, which the popup and in-page modal
-render as `filenameOverriddenWarning`.
+(ZIP and individual) and compares the reported basename case-insensitively with
+the requested one (ignoring Chrome's `uniquify` suffix `name (1).jpg`). When
+the filename observed during completion differs from the expected name, it
+reconfirms via `chrome.downloads.search` after completion so temporary
+`.crdownload` names never produce false positives. On a confirmed mismatch it
+logs a warning and sets `job.filenameOverridden`, which the popup and in-page
+modal render as `filenameOverriddenWarning`.
 
 ## Workaround
 
